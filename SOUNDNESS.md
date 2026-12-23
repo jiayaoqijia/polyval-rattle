@@ -29,8 +29,18 @@ with zeros after it, if there is a rest. `finalize` gives the 16 bytes of the su
 again from 0 with the same key, and `verify` is `Ok` exactly when the tag is the one expected. With `absorb-append`, a
 message hashed in any pieces has the tag of the whole.
 
-**GHASH is POLYVAL backwards.** `GHash::new` keeps H read with its most significant byte first, times x, and each block
-is read the same way. Its tag is the sum written with the most significant byte first.
+**GHASH is POLYVAL backwards, and its tag is SP 800-38D's.** `GHash::new` keeps H read with its most significant byte
+first, times x, and each block is read the same way. Its tag is the sum written with the most significant byte first.
+In [`ghash/lemmas`](ghash/lemmas):
+
+- `times-is-dot`: the product of SP 800-38D, `times a h`, is `dot a (mulx h)` for a and h below 2¹²⁸. Both sides are
+  linear in a, so it is enough to show it for the powers of x. There `times` is `next`, x for GHASH, taken some number
+  of times, and the checker computes that `next` halves what the reduction gives, and three other facts of that kind.
+  The laws of `times` are openssl-rattle's.
+- `tag-is`: from `GHash::new` with the 16 bytes H, the tag after `update_padded` of the bytes X is `ghash H (pad X)` of
+  SP 800-38D. The example's `ghash_of` cites it.
+- `appendix-a`: `polyval H X` is ByteReverse(GHASH(mulX_GHASH(ByteReverse(H)), ByteReverse(X₁), …, ByteReverse(Xₙ))),
+  as Appendix A of RFC 8452 says, with the definitions of aes-gcm-siv-rattle.
 
 **They never panic**, and they always end.
 
@@ -48,7 +58,6 @@ A program of yours that uses the library needs its own build, and gets its own p
 
 | Question | What there is instead |
 |:--|:--|
-| Is the GHASH here the one of SP 800-38D? | It is proved to be POLYVAL of the reversed blocks with the key times x, as Appendix A of RFC 8452 says. That this is the bit-serial product of the standard, in `ghash/specs/Nist.antt`, is only tested: 345,590 cases compare it with the crate `ghash` |
 | Does the time depend on the key or the data? | By reading the code, no: it branches only on lengths, and reads memory only at places that the lengths give. That is neither proved nor measured, and the compiler could change it |
 | Is the key cleared from memory? | No. There is no `zeroize` |
 | Are the hashes hard to forge? | That is the security of the constructions, which is not proved here |

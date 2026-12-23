@@ -49,10 +49,10 @@
 > and `update`, `update_padded` and `finalize` hash the blocks one after the other with dot, so that hashing a message
 > in any pieces gives the tag of the whole. Each step is proved: `bmul64` with its masks is the low half of a carry-less
 > product, the high half comes from the reversed words, Karatsuba's four words are the 256-bit product, and the two
-> folds are the Montgomery reduction. `mulx` is x times the element. GHASH is POLYVAL of the blocks read the other way
-> round, with the key times x, as Appendix A of RFC 8452 says.
-> **Only tested:** that GHASH's tag is the one of NIST SP 800-38D. The tests compare 345,590 cases with the Rust
-> crates, and the vector of RFC 8452.
+> folds are the Montgomery reduction. `mulx` is x times the element. GHASH's tag after `update_padded` is the one of
+> NIST SP 800-38D (`tag-is`), since the standard's product of a and H is dot(a, H × x). Appendix A of RFC 8452,
+> POLYVAL by way of the standard's GHASH, is a lemma (`appendix-a`).
+> **Only tested:** nothing more; the tests compare 345,590 cases with the Rust crates, and the vector of RFC 8452.
 > **Missing:** the crates' hardware backends (CLMUL and PMULL), their `zeroize` feature, and the traits of
 > `universal-hash`: here the functions are methods of the types. The [whole list](#what-is-missing) is below.
 > **Limits:** nothing here branches on, or looks up a table with, the key or the data, but that is not proved, and
@@ -88,7 +88,8 @@ let ok = g.verify(&tag).is_ok();              // every byte is compared, whateve
 | The hash of blocks is the sum, block after block, of dot; in pieces it is the hash of the whole | **Proved** |
 | `update_padded` adds zeros only after a rest, and `verify` is `Ok` exactly when the tag is the one expected | **Proved** |
 | GHASH is POLYVAL of the blocks read the other way round, with the key H times x | **Proved**, for the code as written |
-| The tag of GHASH is the one of SP 800-38D | **Tested**, 345,590 cases and the RFC's vector |
+| The tag of GHASH is the one of SP 800-38D, and POLYVAL is Appendix A's GHASH of the reversed blocks | **Proved**, as lemmas that the example cites |
+| The tags are those of the Rust crates | **Tested**, 345,590 cases and the RFC's vector |
 | No branch and no table lookup depend on a secret | **By reading the code**: not proved |
 | A block takes about as long as with the crates' software, and 20 times as long as with CLMUL | **Measured**, on one machine |
 
@@ -223,6 +224,9 @@ which your own proofs can cite:
 | `absorb-append` | Hashing A and then B is hashing A followed by B |
 | `absorb-same` | Two products that agree give the same sums |
 | `xinv-inverse` | XINV times x¹²⁸ is 1, modulo P |
+| `times-is-dot` (`Rattle.ghash.specs.Lemmas.Standard`) | The product of SP 800-38D: `times a h ≡ dot a (mulx h)` |
+| `tag-is` (`Rattle.ghash.specs.Lemmas.Hash`) | From `GHash::new`, the tag after `update_padded` is `ghash H (pad X)` of SP 800-38D |
+| `appendix-a` (`Rattle.ghash.specs.Lemmas.AppendixA`) | `polyval H X` is ByteReverse(GHASH(mulX_GHASH(ByteReverse(H)), ByteReverse(X₁), …)) |
 
 Every function is total in the sense of `#![total]`, and none panics.
 
@@ -232,7 +236,7 @@ Every function is total in the sense of `#![total]`, and none panics.
 > Formal verification is never absolute. It moves the trust from the code to a smaller set of things.
 
 - **The definitions and the contracts.** A proof shows that the code does what they say, not that they say what you
-  want. Here they are those of RFC 8452, section 3, but GHASH is only tested against the definition of SP 800-38D.
+  want. Here they are those of RFC 8452, section 3, and of SP 800-38D, section 6.
 - **Rattle.** The proof is as good as AnTT's checker, the front end that reads the source, the contracts of the standard
   library, and the model of the processor and of Linux. Rattle's [threat
   model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md)
@@ -381,6 +385,14 @@ a high half shifted by two, Karatsuba's middle product without z1, and each fold
 one. The build refused all five, at the step of the proof that no longer held: the count of `bmul64`, Karatsuba's
 words, and the reduction's folds.
 
+Nine bugs were planted in what the proofs against SP 800-38D and Appendix A cover, one at a time. Five went into the
+code, with its contract or its step changed too where that would have caught it first: the example's `ghash_of` hashing
+the data twice, `GHash::new` without the key times x, `GHash::proc_block` without reversing the block, `finalize`
+without reversing the tag, and `Polyval::proc_block` reading blocks the other way round. Four went into the
+definitions that the proofs rest on: R of SP 800-38D with x¹²⁶ for x¹²⁷, `next` shifting by two, `pad` with a block of
+zeros too many, and `mulX_GHASH` without x. The build refused all nine, in `tag-is`, `chain-is`, the computed checks of
+`times-is-dot`, the laws of `times`, `padded-is` and `appendix-a`.
+
 ## Benchmarks
 
 Nanoseconds for each block of 16 bytes, the lower the better. `Rust` is the crates, compiled by rustc 1.97 with LTO,
@@ -414,8 +426,10 @@ In every test, yes, and for the vector of RFC 8452. POLYVAL's tag is proved to b
 
 ### Is GHASH proved against SP 800-38D?
 
-Not yet. GHASH is proved to be POLYVAL of the reversed blocks with the key times x, as Appendix A of RFC 8452 says.
-That this equals the bit-serial product of SP 800-38D is a reflection of the two fields, which only the tests check.
+Yes. Read with bit i of a number as the coefficient of xⁱ, a block of GHASH is the same number as the block of
+POLYVAL with its bytes reversed. Then the standard's `next`, times x for GHASH, is times x⁻¹ modulo P, and the
+standard's product of a and H is dot(a, H × x). `times-is-dot` proves it by linearity: the checker computes the
+cases on powers of x. `tag-is` carries it to the tag, and the example's `ghash_of` cites it.
 
 ### Is it ready for production?
 

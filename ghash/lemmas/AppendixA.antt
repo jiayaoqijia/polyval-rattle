@@ -1,0 +1,132 @@
+-- Copyright 2026 The polyval-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Appendix A of RFC 8452: POLYVAL(H, X_1, ..., X_n) = ByteReverse(GHASH(mulX_GHASH(ByteReverse(H)), ByteReverse(X_1),
+-- ..., ByteReverse(X_n))), with GHASH as SP 800-38D defines it. `byte_reverse`, `mulX_GHASH` and `reversed` are the
+-- definitions of `gcm_siv/specs/Rfc.antt` of aes-gcm-siv-rattle at commit 1896470 (GPL-3.0-only), so that a crate
+-- which defines POLYVAL that way can cite `appendix-a`.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian, little_endian, of_big_endian, of_little_endian
+from Rattle.ghash.specs.Lemmas.Hash use Bytes, bytes-drop, bytes-take
+from Rattle.ghash.specs.Lemmas.Standard use mulx-next, times-is-dot
+from Rattle.ghash.specs.Lemmas.Times use V-small, Z-small
+from Rattle.ghash.specs.Nist use V, chain, ghash, next, times
+from Rattle.polyval.specs use absorb, blocks_upto, dot, mulx, polyval
+from native.Bits use bit_xor-lt-two-pow
+from native.List use drop, length, length-append, length-take, take
+from native.Nat use pow-le-pow_right, pow-succ'
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The definitions of aes-gcm-siv-rattle
+
+-- ByteReverse of a block of 16 bytes
+abbrev pub byte_reverse : List ℕ → List ℕ
+byte_reverse X = big_endian 16 (of_little_endian X)
+
+-- mulX_GHASH: a block times x, in GHASH's order of bits
+abbrev pub mulX_GHASH : List ℕ → List ℕ
+mulX_GHASH B = big_endian 16 (next (of_big_endian B))
+
+-- The first n blocks of X, each with its bytes reversed
+unfoldable pub reversed : ℕ → List ℕ → List ℕ
+reversed zero X = []
+reversed (suc n) X = byte_reverse (take 16 X) ++ reversed n (drop 16 X)
+
+-- ---- Bytes and numbers
+
+pub be-round : (n : ℕ) → n < 2 ^ 128 → of_big_endian (big_endian 16 n) ≡ n
+be-round n small = omega small
+
+-- A block written with the least significant byte first is the byte reversal of the block written the other way.
+pub swap16 : (S : ℕ) → S < 2 ^ 128 → little_endian 16 S ≡ big_endian 16 (of_little_endian (big_endian 16 S))
+swap16 S small =
+    let Z = of_little_endian (big_endian 16 S) in
+    let e0 : S % 256 ≡ Z / 2 ^ 120 % 256 = omega small in
+    let e1 : S / 256 % 256 ≡ Z / 2 ^ 112 % 256 = omega small in
+    let e2 : S / 256 / 256 % 256 ≡ Z / 2 ^ 104 % 256 = omega small in
+    let e3 : S / 256 / 256 / 256 % 256 ≡ Z / 2 ^ 96 % 256 = omega small in
+    let e4 : S / 256 / 256 / 256 / 256 % 256 ≡ Z / 2 ^ 88 % 256 = omega small in
+    let e5 : S / 256 / 256 / 256 / 256 / 256 % 256 ≡ Z / 2 ^ 80 % 256 = omega small in
+    let e6 : S / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ Z / 2 ^ 72 % 256 = omega small in
+    let e7 : S / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ Z / 2 ^ 64 % 256 = omega small in
+    let e8 : S / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ Z / 2 ^ 56 % 256 = omega small in
+    let e9 : S / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ Z / 2 ^ 48 % 256 = omega small in
+    let e10 : S / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ Z / 2 ^ 40 % 256 = omega small in
+    let e11 : S / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ Z / 2 ^ 32 % 256 = omega small in
+    let e12 : S / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ Z / 2 ^ 24 % 256 = omega small in
+    let e13 : S / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ Z / 2 ^ 16 % 256 = omega small in
+    let e14 : S / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ Z / 2 ^ 8 % 256 = omega small in
+    let e15 : S / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ Z / 2 ^ 0 % 256 = omega small in
+    ap₂ (λ a l. a ∷ l) e0 (ap₂ (λ a l. a ∷ l) e1 (ap₂ (λ a l. a ∷ l) e2 (ap₂ (λ a l. a ∷ l) e3 (ap₂ (λ a l. a ∷ l) e4 (ap₂ (λ a l. a ∷ l) e5 (ap₂ (λ a l. a ∷ l) e6 (ap₂ (λ a l. a ∷ l) e7 (ap₂ (λ a l. a ∷ l) e8 (ap₂ (λ a l. a ∷ l) e9 (ap₂ (λ a l. a ∷ l) e10 (ap₂ (λ a l. a ∷ l) e11 (ap₂ (λ a l. a ∷ l) e12 (ap₂ (λ a l. a ∷ l) e13 (ap₂ (λ a l. a ∷ l) e14 (ap₂ (λ a l. a ∷ l) e15 (refl))))))))))))))))
+
+pub little-small : (l : List ℕ) → Bytes l → of_little_endian l < 256 ^ length l
+little-small [] _ = omega
+little-small (b ∷ l) each =
+    let first : b < 256 = each 0 in
+    let rest = little-small l (λ i. each (suc i)) in
+    let up : 256 ^ suc (length l) ≡ 256 * 256 ^ length l = pow-succ' 256 (length l) in
+    omega (first, rest, up)
+
+block-small : (X : List ℕ) → Bytes X → of_little_endian (take 16 X) < 2 ^ 128
+block-small X each =
+    let t = take 16 X in
+    let s = little-small t (bytes-take 16 X each) in
+    let len : length t ≤ 16 = omega (length-take 16 X) in
+    let mono : 256 ^ length t ≤ 256 ^ 16 = pow-le-pow_right {n = 256} omega {i = length t} {j = 16} len in
+    omega (s, mono)
+
+next-small : (h : ℕ) → h < 2 ^ 128 → next h < 2 ^ 128
+unfolding V
+next-small h small = V-small h 1 small
+
+reversed-length : (m : ℕ) (X : List ℕ) → length (reversed m X) ≡ 16 * m
+unfolding reversed
+reversed-length zero X = refl
+reversed-length (suc m) X =
+    length-append (byte_reverse (take 16 X)) (reversed m (drop 16 X)) ∙ ap (λ k. 16 + k) (reversed-length m (drop 16 X)) ∙ omega
+
+-- ---- Block after block
+
+chain-small : (H Y m : ℕ) (X : List ℕ) → H < 2 ^ 128 → Y < 2 ^ 128 → chain H Y m X < 2 ^ 128
+unfolding chain
+chain-small H Y zero X _ small_Y = small_Y
+chain-small H Y (suc m) X small_H small_Y =
+    chain-small H (times (bit_xor Y (of_big_endian (take 16 X))) H) m (drop 16 X) small_H (Z-small _ H 128 small_H)
+
+-- GHASH with the key times x, over the reversed blocks, is POLYVAL with the key.
+pub chain-reversed : (h Y m : ℕ) (X : List ℕ) → h < 2 ^ 128 → Y < 2 ^ 128 → Bytes X →
+    chain (next h) Y m (reversed m X) ≡ absorb dot h Y (blocks_upto m X)
+unfolding chain reversed blocks_upto absorb
+chain-reversed h Y zero X _ _ _ = refl
+chain-reversed h Y (suc m) X small_h small_Y each =
+    let x = of_little_endian (take 16 X) in
+    let x_small = block-small X each in
+    let a = bit_xor Y x in
+    let a_small : a < 2 ^ 128 = bit_xor-lt-two-pow 128 Y x small_Y x_small in
+    let K = next h in
+    let K_small = next-small h small_h in
+    let same : times a K ≡ dot a h = times-is-dot a K a_small K_small ∙ ap (dot a) (mulx-next h small_h) in
+    ap (λ v. chain K (times (bit_xor Y v) K) m (reversed m (drop 16 X))) (be-round x x_small)
+    ∙ chain-reversed h (times a K) m (drop 16 X) small_h (Z-small a K 128 K_small) (bytes-drop 16 X each)
+    ∙ ap (λ s. absorb dot h s (blocks_upto m (drop 16 X))) same
+
+-- ---- Appendix A
+
+-- POLYVAL is ByteReverse(GHASH(mulX_GHASH(ByteReverse(H)), ByteReverse(X_1), ..., ByteReverse(X_n))), for a key of 16
+-- bytes and whole blocks of bytes.
+pub appendix-a : (H X : List ℕ) → length H ≡ 16 → Bytes H → Bytes X →
+    polyval H X ≡ byte_reverse (ghash (mulX_GHASH (byte_reverse H)) (reversed (length X / 16) X))
+appendix-a H X size bytes_H each =
+    let h = of_little_endian H in
+    let h_small : h < 2 ^ 128 = omega (little-small H bytes_H, ap (λ n. 256 ^ n) size) in
+    let m = length X / 16 in
+    let R = reversed m X in
+    let key : of_big_endian (mulX_GHASH (byte_reverse H)) ≡ next h =
+      ap (λ v. of_big_endian (big_endian 16 (next v))) (be-round h h_small) ∙ be-round (next h) (next-small h h_small) in
+    let count : length R / 16 ≡ m = ap (λ k. k / 16) (reversed-length m X) ∙ omega in
+    let Y = chain (next h) 0 m R in
+    ap (little_endian 16) (sym (chain-reversed h 0 m X h_small omega each))
+    ∙ swap16 Y (chain-small (next h) 0 m R (next-small h h_small) omega)
+    ∙ ap₂ (λ k n. big_endian 16 (of_little_endian (big_endian 16 (chain k 0 n R)))) (sym key) (sym count)

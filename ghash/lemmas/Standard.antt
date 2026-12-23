@@ -1,0 +1,122 @@
+-- Copyright 2026 The polyval-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The product of SP 800-38D is POLYVAL's, with the key times x: times a h ≡ dot a (mulx h). A number of GHASH, read
+-- with bit i as POLYVAL reads it, is the same number, and `next`, which is times x for GHASH, is times x^-1 modulo P
+-- for POLYVAL. Each side is linear, so the proofs go by powers of x, and the checker computes the cases.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.ghash.specs.Lemmas.Times use V-down, V-small, next-xor, times-V, times-left
+from Rattle.ghash.specs.Nist use V, Z, bit, next, times
+from Rattle.polyval.specs use dot, montgomery, mulx, reduce, reduce_bits
+from Rattle.polyval.specs.Lemmas.Checks use all_below, each_below
+from Rattle.polyval.specs.Lemmas.Linear use dot-pow, dot-xor-left, montgomery-xor, mulx-xor, on_bits, small_on_bits
+from native.Bits use bit_xor-mul-two-pow, test_bit, two-pow-pos, zero-bit_xor
+from native.Bool use eqb
+from native.Nat use mul-lt-mul_of_pos_left, mul_comm, mul_right_comm, pow-add, pow-le-pow_right, pow-suc
+from std.Bool use cond, true
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Three facts about powers of x, by computation
+
+-- next halves what the reduction gives.
+half-checks : all_below 255 (λ i. next (montgomery (2 ^ i * 2))) (λ i. montgomery (2 ^ i)) ≡ true
+unfolding all_below next reduce_bits test_bit
+half-checks = refl
+
+twice : (v : ℕ) → v * 2 ≡ v * 2 ^ 1
+twice v = omega
+
+pub half : (q : ℕ) → q < 2 ^ 255 → next (montgomery (q * 2)) ≡ montgomery q
+half = on_bits (λ q. next (montgomery (q * 2))) montgomery
+    (λ U V. ap (λ p. next (montgomery p)) (twice (bit_xor U V) ∙ bit_xor-mul-two-pow 1 U V ∙ ap₂ bit_xor (sym (twice U)) (sym (twice V)))
+      ∙ ap next (montgomery-xor (U * 2) (V * 2)) ∙ next-xor (montgomery (U * 2)) (montgomery (V * 2)))
+    montgomery-xor 255 (λ i below. each_below 255 _ _ half-checks i below)
+
+-- x × h × x^127 × x^-128 is h.
+top-checks : all_below 128 (λ i. montgomery (mulx (2 ^ i) * 2 ^ 127)) (λ i. 2 ^ i) ≡ true
+unfolding all_below reduce_bits test_bit
+top-checks = refl
+
+pub top : (h : ℕ) → h < 2 ^ 128 → montgomery (mulx h * 2 ^ 127) ≡ h
+top = on_bits (λ h. montgomery (mulx h * 2 ^ 127)) (λ h. h)
+    (λ U V. ap (λ p. montgomery (p * 2 ^ 127)) (mulx-xor U V) ∙ ap montgomery (bit_xor-mul-two-pow 127 (mulx U) (mulx V))
+      ∙ montgomery-xor (mulx U * 2 ^ 127) (mulx V * 2 ^ 127))
+    (λ U V. refl) 128 (λ i below. each_below 128 _ _ top-checks i below)
+
+-- mulx stays below 2^128.
+small-checks : all_below 128 (λ i. mulx (2 ^ i) / 2 ^ 128) (λ i. 0) ≡ true
+unfolding all_below reduce_bits test_bit
+small-checks = refl
+
+pub mulx-small : (h : ℕ) → h < 2 ^ 128 → mulx h < 2 ^ 128
+mulx-small = small_on_bits mulx mulx-xor 128 128 (λ i below. omega (each_below 128 _ _ small-checks i below))
+
+-- mulx undoes next.
+next-checks : all_below 128 (λ i. mulx (next (2 ^ i))) (λ i. 2 ^ i) ≡ true
+unfolding all_below next reduce_bits test_bit
+next-checks = refl
+
+pub mulx-next : (h : ℕ) → h < 2 ^ 128 → mulx (next h) ≡ h
+mulx-next = on_bits (λ h. mulx (next h)) (λ h. h)
+    (λ U V. ap mulx (next-xor U V) ∙ mulx-xor (next U) (next V)) (λ U V. refl) 128
+    (λ i below. each_below 128 _ _ next-checks i below)
+
+-- ---- x^(127 - k) × K, k steps of next after x^127 × K
+
+pub walk : (K k : ℕ) → k ≤ 127 → K < 2 ^ 128 → montgomery (2 ^ (127 - k) * K) ≡ V (montgomery (2 ^ 127 * K)) k
+unfolding V
+walk K zero _ _ = refl
+walk K (suc k) fits small =
+    let m = 127 - suc k in
+    let q = 2 ^ m * K in
+    let e : 127 - k ≡ suc m = omega fits in
+    let dbl : 2 ^ (127 - k) * K ≡ q * 2 = ap (λ t. 2 ^ t * K) e ∙ ap (λ p. p * K) (pow-suc 2 m) ∙ mul_right_comm (2 ^ m) 2 K in
+    let lt : q < 2 ^ m * 2 ^ 128 = mul-lt-mul_of_pos_left small (two-pow-pos m) in
+    let le : 2 ^ (m + 128) ≤ 2 ^ 255 = pow-le-pow_right {n = 2} omega {i = m + 128} {j = 255} (omega fits) in
+    let qs : q < 2 ^ 255 = omega (lt, le, pow-add 2 m 128) in
+    sym (half q qs) ∙ ap (λ p. next (montgomery p)) (sym dbl) ∙ ap next (walk K k (omega fits) small)
+
+-- ---- The product of SP 800-38D on powers of x
+
+one-checks : all_below 128 (λ i. bit (2 ^ 127) i) (λ i. cond (eqb i 0) 1 0) ≡ true
+unfolding all_below
+one-checks = refl
+
+Z-one : (Y n : ℕ) → n ≤ 127 → Z (2 ^ 127) Y (suc n) ≡ Y
+unfolding Z V
+Z-one Y zero _ = zero-bit_xor Y
+Z-one Y (suc n) fits =
+    let b : bit (2 ^ 127) (suc n) ≡ cond (eqb (suc n) 0) 1 0 = each_below 128 _ _ one-checks (suc n) (omega fits) in
+    let z : cond (eqb (suc n) 0) 1 0 ≡ 0 = grind_qf in
+    rw (b ∙ z) (Z-one Y n (omega fits))
+
+-- x^127 is the one of GHASH.
+pub times-one : (Y : ℕ) → times (2 ^ 127) Y ≡ Y
+times-one Y = Z-one Y 127 omega
+
+pub times-pow : (j Y : ℕ) → j < 128 → Y < 2 ^ 128 → times (2 ^ j) Y ≡ V Y (127 - j)
+times-pow j Y below small =
+    let k = 127 - j in
+    let p : 2 ^ j * 2 ^ k ≡ 2 ^ 127 = sym (pow-add 2 j k) ∙ ap (λ t. 2 ^ t) {x = j + k} {y = 127} (omega below) in
+    let one : V (2 ^ 127) k ≡ 2 ^ j = ap (λ v. V v k) (sym p) ∙ V-down (2 ^ j) k in
+    let pos : 2 ^ 127 < 2 ^ 128 = omega in
+    ap (λ a. times a Y) (sym one) ∙ times-V (2 ^ 127) Y k pos small ∙ ap (λ t. V t k) (times-one Y)
+
+pub dot-basis : (j h : ℕ) → j < 128 → h < 2 ^ 128 → dot (2 ^ j) (mulx h) ≡ times (2 ^ j) h
+dot-basis j h below small =
+    let K = mulx h in
+    let Ks = mulx-small h small in
+    let k = 127 - j in
+    let pw : 2 ^ j ≡ 2 ^ (127 - k) = ap (λ t. 2 ^ t) {x = j} {y = 127 - k} (omega below) in
+    let turned : 2 ^ 127 * K ≡ K * 2 ^ 127 = mul_comm (2 ^ 127) K in
+    dot-pow j K Ks ∙ ap (λ c. montgomery (c * K)) pw ∙ walk K k (omega below) Ks
+    ∙ ap (λ t. V t k) (ap montgomery turned ∙ top h small) ∙ sym (times-pow j h below small)
+
+-- ---- The product
+
+-- SP 800-38D's product of a and h is RFC 8452's dot of a and h times x.
+pub times-is-dot : (a h : ℕ) → a < 2 ^ 128 → h < 2 ^ 128 → times a h ≡ dot a (mulx h)
+times-is-dot a h a_small h_small =
+    on_bits (λ a. times a h) (λ a. dot a (mulx h)) (λ U V. times-left U V h) (λ U V. dot-xor-left U V (mulx h)) 128
+      (λ i below. sym (dot-basis i h below h_small)) a a_small

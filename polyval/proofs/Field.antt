@@ -12,6 +12,7 @@ from Rattle.polyval.crate.proofs.Digits use mask
 from Rattle.polyval.crate.proofs.Low use apart, low_half
 from Rattle.polyval.crate.proofs.Reversed use whole_product
 from Rattle.polyval.specs.Software use bmul, rev
+from Rattle.polyval.specs.Lemmas.Linear use add-xor, cf-shift-b, cf-xor-a, cf-xor-b
 from Rattle.polyval.specs.Steps use interchanged, one_bit, times_power
 from native.Bits use
     eq_of_test_bit-eq, test_bit, test_bit-bit_xor, test_bit-mul-two-pow, bit_and_comm, bit_xor-add-bit_and, bit_xor-div-two-pow, bit_xor-mod-two-pow, bit_xor-zero, bit_xor_assoc,
@@ -21,77 +22,6 @@ from native.Bool use leb, ltb
 from native.List use get_or
 from std.Bool use true, ◌&&◌
 from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
-
--- ---- Exclusive or and sums
-
--- Below 2^k, a sum with a multiple of 2^k is their exclusive or.
-pub add-xor : (k a b : ℕ) → a < 2 ^ k → a + 2 ^ k * b ≡ bit_xor a (2 ^ k * b)
-add-xor k a b small =
-    let none : bit_and a (2 ^ k * b) ≡ 0 = bit_and_comm a (2 ^ k * b) ∙ two-pow-mul-bit_and k b a small in
-    let sum = bit_xor-add-bit_and a (2 ^ k * b) in
-    sym (omega (sum, none))
-
-pick : (x b c : ℕ) → x < 2 → x * bit_xor b c ≡ bit_xor (x * b) (x * c)
-pick zero b c _ =
-    let l : 0 * bit_xor b c ≡ 0 = omega in
-    let r1 : 0 * b ≡ 0 = omega in
-    let r2 : 0 * c ≡ 0 = omega in
-    l ∙ sym (ap₂ bit_xor r1 r2)
-pick (suc zero) b c _ =
-    let l : 1 * bit_xor b c ≡ bit_xor b c = omega in
-    let r1 : 1 * b ≡ b = omega in
-    let r2 : 1 * c ≡ c = omega in
-    l ∙ sym (ap₂ bit_xor r1 r2)
-pick (suc (suc _)) _ _ never = absurd (omega never)
-
-pick2 : (x y b : ℕ) → x < 2 → y < 2 → bit_xor x y * b ≡ bit_xor (x * b) (y * b)
-pick2 zero y b _ _ =
-    let r1 : 0 * b ≡ 0 = omega in
-    ap (λ v. v * b) (zero-bit_xor y) ∙ sym (ap (λ v. bit_xor v (y * b)) r1 ∙ zero-bit_xor (y * b))
-pick2 (suc zero) zero b _ _ =
-    let r2 : 0 * b ≡ 0 = omega in
-    sym (ap (bit_xor (1 * b)) r2 ∙ bit_xor-zero (1 * b))
-pick2 (suc zero) (suc zero) b _ _ =
-    let l : 0 * b ≡ 0 = omega in
-    l ∙ sym (bit_xor_self (1 * b))
-pick2 (suc zero) (suc (suc _)) _ _ never = absurd (omega never)
-pick2 (suc (suc _)) _ _ never _ = absurd (omega never)
-
--- ---- The carry-less product is linear in each factor
-
-pub cf-xor-b : (n a b c : ℕ) → carryless_from n a (bit_xor b c) 0 ≡ bit_xor (carryless_from n a b 0) (carryless_from n a c 0)
-cf-xor-b zero a b c = refl
-cf-xor-b (suc n) a b c =
-    let u = carryless_from n (a / 2) b 0 in
-    let v = carryless_from n (a / 2) c 0 in
-    one_bit n a (bit_xor b c)
-    ∙ ap₂ bit_xor (pick (a % 2) b c omega) (ap (λ w. 2 * w) (cf-xor-b n (a / 2) b c) ∙ times_power 1 u v)
-    ∙ interchanged (a % 2 * b) (a % 2 * c) (2 * u) (2 * v)
-    ∙ sym (ap₂ bit_xor (one_bit n a b) (one_bit n a c))
-
-pub cf-xor-a : (n a a' b : ℕ) → carryless_from n (bit_xor a a') b 0 ≡ bit_xor (carryless_from n a b 0) (carryless_from n a' b 0)
-cf-xor-a zero a a' b = refl
-cf-xor-a (suc n) a a' b =
-    let u = carryless_from n (a / 2) b 0 in
-    let v = carryless_from n (a' / 2) b 0 in
-    let low : bit_xor a a' % 2 ≡ bit_xor (a % 2) (a' % 2) = bit_xor-mod-two-pow 1 a a' in
-    let high : bit_xor a a' / 2 ≡ bit_xor (a / 2) (a' / 2) = bit_xor-div-two-pow 1 a a' in
-    one_bit n (bit_xor a a') b
-    ∙ ap₂ bit_xor (ap (λ x. x * b) low ∙ pick2 (a % 2) (a' % 2) b omega omega)
-        (ap (λ x. 2 * carryless_from n x b 0) high ∙ ap (λ w. 2 * w) (cf-xor-a n (a / 2) (a' / 2) b) ∙ times_power 1 u v)
-    ∙ interchanged (a % 2 * b) (a' % 2 * b) (2 * u) (2 * v)
-    ∙ sym (ap₂ bit_xor (one_bit n a b) (one_bit n a' b))
-
-pub cf-shift-b : (k n a b : ℕ) → carryless_from n a (2 ^ k * b) 0 ≡ 2 ^ k * carryless_from n a b 0
-cf-shift-b k zero a b = omega
-cf-shift-b k (suc n) a b =
-    let u = carryless_from n (a / 2) b 0 in
-    let first : a % 2 * (2 ^ k * b) ≡ 2 ^ k * (a % 2 * b) = omega in
-    let later : 2 * (2 ^ k * u) ≡ 2 ^ k * (2 * u) = omega in
-    one_bit n a (2 ^ k * b)
-    ∙ ap₂ bit_xor first (ap (λ w. 2 * w) (cf-shift-b k n (a / 2) b) ∙ later)
-    ∙ sym (times_power k (a % 2 * b) (2 * u))
-    ∙ ap (λ w. 2 ^ k * w) (sym (one_bit n a b))
 
 -- The first m bits of a, and the rest.
 pub cf-split : (m n k a0 a1 b : ℕ) → k ≡ m + n → a0 < 2 ^ m →

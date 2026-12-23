@@ -1,0 +1,180 @@
+-- Copyright 2026 The polyval-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- GHASH's tag is the one of SP 800-38D: for each block the sum is the standard's, and `update_padded` hashes the blocks
+-- of the padded data.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.ghash.specs use absorb
+from Rattle.ghash.specs.Lemmas.Standard use times-is-dot
+from Rattle.ghash.specs.Lemmas.Times use Z-small
+from Rattle.ghash.specs.Nist use blocks, chain, ghash, pad, times
+from Rattle.polyval.specs use blocks_upto, dot, mulx, padded
+from native.Bits use bit_xor-lt-two-pow
+from native.Bool use eqb
+from native.List use
+    get_elem?, get_elem?-eq-get_or,
+    drop, drop-append_of_le, drop-drop, drop_of_length-le, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-eq_default,
+    get_or-replicate, get_or-take, length, length-append, length-drop, length-eq-zero_iff, length-replicate,
+    length-take, length-take_of_le, replicate, take, take-append-drop, take-append_of_le, take_of_length-le
+from native.Nat use mul-le-mul_right, pow-le-pow_right, pow-suc
+from std.Bool use cond, false, true
+from std.Option use some
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Bytes
+
+-- Each element is a byte.
+abbrev pub Bytes : List ℕ → Type 0
+Bytes X = (i : ℕ) → get_or X i 0 < 256
+
+pub bytes-drop : (n : ℕ) (X : List ℕ) → Bytes X → Bytes (drop n X)
+bytes-drop n X each i = rw (get_or-drop n X i 0) (each (n + i))
+
+pub bytes-take : (n : ℕ) (X : List ℕ) → Bytes X → Bytes (take n X)
+bytes-take n X each i =
+    let case : (i < n) ⊎ (n ≤ i) = omega in
+    elim case [
+    | inl inside ↦ rw (get_or-take n X i 0 inside) (each i)
+    | inr outside ↦
+        let short : length (take n X) ≤ i = omega (length-take n X, outside) in
+        rw (get_or-eq_default (take n X) 0 short) omega ]
+
+pub bytes-pad : (X : List ℕ) → Bytes X → Bytes (pad X)
+bytes-pad X each i =
+    let n = 16 * blocks X - length X in
+    let case : (i < length X) ⊎ (length X ≤ i) = omega in
+    elim case [
+    | inl inside ↦ rw (get_or-append X (replicate n 0) 0 i inside) (each i)
+    | inr outside ↦
+        let right = get_or-append_right X (replicate n 0) 0 i outside in
+        let k = i - length X in
+        let more : (k < n) ⊎ (n ≤ k) = omega in
+        elim more [
+        | inl inner ↦
+            let e : get_or (pad X) i 0 ≡ 0 = right ∙ get_or-replicate 0 0 {i = k} n inner in
+            omega (e)
+        | inr beyond ↦
+            let e : get_or (pad X) i 0 ≡ 0 = right ∙ get_or-eq_default (replicate n 0) 0 {n = k} (omega (length-replicate {A = ℕ} n 0, beyond)) in
+            omega (e) ] ]
+
+-- What Rattle knows of a slice of bytes
+pub bytes-of-items : (X : List ℕ) → ((i x : ℕ) → get_elem? X i ≡ some x → x < 2 ^ 8) → Bytes X
+bytes-of-items X items i =
+    let case : (i < length X) ⊎ (length X ≤ i) = omega in
+    elim case [
+    | inl inside ↦ omega (items i (get_or X i 0) (get_elem?-eq-get_or X 0 inside))
+    | inr outside ↦ rw (get_or-eq_default X 0 outside) omega ]
+
+pub number-small : (l : List ℕ) → Bytes l → of_big_endian l < 256 ^ length l
+number-small [] _ = omega
+number-small (b ∷ l) each =
+    let first : b < 256 = each 0 in
+    let rest = number-small l (λ i. each (suc i)) in
+    let k = 256 ^ length l in
+    let le : b * k ≤ 255 * k = mul-le-mul_right k (omega first) in
+    let up : 256 ^ suc (length l) ≡ k * 256 = pow-suc 256 (length l) in
+    omega (le, rest, up)
+
+-- A block of bytes is an element.
+pub block-small : (X : List ℕ) → Bytes X → of_big_endian (take 16 X) < 2 ^ 128
+block-small X each =
+    let t = take 16 X in
+    let s = number-small t (bytes-take 16 X each) in
+    let len : length t ≤ 16 = omega (length-take 16 X) in
+    let mono : 256 ^ length t ≤ 256 ^ 16 = pow-le-pow_right {n = 256} omega {i = length t} {j = 16} len in
+    omega (s, mono)
+
+-- A key of 16 bytes is an element.
+pub key-small : (H : List ℕ) → length H ≡ 16 → Bytes H → of_big_endian H < 2 ^ 128
+key-small H size each = omega (number-small H each, ap (λ n. 256 ^ n) size)
+
+-- ---- Block after block
+
+pub chain-is : (H Y m : ℕ) (X : List ℕ) → H < 2 ^ 128 → Y < 2 ^ 128 → Bytes X →
+    chain H Y m X ≡ absorb (mulx H) Y (blocks_upto m X)
+unfolding chain absorb blocks_upto
+chain-is H Y zero X _ _ _ = refl
+chain-is H Y (suc m) X small_H small_Y each =
+    let x = of_big_endian (take 16 X) in
+    let a = bit_xor Y x in
+    let a_small : a < 2 ^ 128 = bit_xor-lt-two-pow 128 Y x small_Y (block-small X each) in
+    let same : times a H ≡ dot a (mulx H) = times-is-dot a H a_small small_H in
+    chain-is H (times a H) m (drop 16 X) small_H (Z-small a H 128 small_H) (bytes-drop 16 X each)
+    ∙ ap (λ y. absorb (mulx H) y (blocks_upto m (drop 16 X))) same
+
+-- ---- The blocks of the padded data
+
+padded-is : (f : ℕ) (X : List ℕ) → length X / 16 ≡ f → padded X ≡ blocks_upto (blocks X) (pad X)
+unfolding blocks_upto
+padded-is zero X few =
+    let short : length X < 16 = omega few in
+    let case : (length X ≡ 0) ⊎ (0 < length X) = omega in
+    elim case [
+    | inl empty ↦
+        let nil : X ≡ [] = (length-eq-zero_iff X).0 empty in
+        rw nil refl
+    | inr nonempty ↦
+        let m : length X % 16 ≡ length X = omega short in
+        let ef : eqb (length X) 0 ≡ false = grind only (nonempty) in
+        let one : blocks X ≡ 1 = omega (short, nonempty) in
+        let rep : 16 * blocks X - length X ≡ 16 - length X = omega (short, nonempty) in
+        let full : length (pad X) ≤ 16 =
+          omega (length-append X (replicate (16 * blocks X - length X) 0), length-replicate {A = ℕ} (16 * blocks X - length X) 0, rep) in
+        let left : padded X ≡ [ X ++ replicate (16 - length X) 0 ] = rw (few, m, ef) refl in
+        let right : blocks_upto (blocks X) (pad X) ≡ [ X ++ replicate (16 - length X) 0 ] =
+          ap (λ n. blocks_upto n (pad X)) one ∙ ap (λ l. [ l ]) (take_of_length-le (pad X) {i = 16} full ∙ ap (λ n. X ++ replicate n 0) rep) in
+        left ∙ sym right ]
+padded-is (suc f) X more =
+    let len = length X in
+    let A = take 16 X in
+    let B = drop 16 X in
+    let big : 16 ≤ len = omega more in
+    let lenA : length A ≡ 16 = length-take_of_le 16 X big in
+    let lenB : length B ≡ len - 16 = length-drop 16 X in
+    let qB : length B / 16 ≡ f = omega (more, lenB, big) in
+    let ih = padded-is f B qB in
+    -- the blocks that update_padded hashes
+    let q : len / 16 ≡ suc (length B / 16) = omega (lenB, big) in
+    let r : len % 16 ≡ length B % 16 = omega (lenB, big) in
+    let d : drop (16 * (len / 16)) X ≡ drop (16 * (length B / 16)) B =
+      ap (λ k. drop k X) {x = 16 * (len / 16)} {y = 16 + 16 * (length B / 16)} (omega (lenB, big))
+      ∙ sym (drop-drop (16 * (length B / 16)) 16 X) in
+    let L : ℕ → ℕ → List ℕ → List (List ℕ) = λ k t D. blocks_upto k X ++ cond (eqb t 0) [] [ D ++ replicate (16 - t) 0 ] in
+    let left : padded X ≡ A ∷ padded B =
+      ap (λ k. L k (len % 16) (drop (16 * (len / 16)) X)) q
+      ∙ ap (λ t. L (suc (length B / 16)) t (drop (16 * (len / 16)) X)) r
+      ∙ ap (λ D. L (suc (length B / 16)) (length B % 16) D) d in
+    -- the blocks of the padded data
+    let b : blocks X ≡ suc (blocks B) = omega (lenB, big) in
+    let n = 16 * blocks X - len in
+    let nB : n ≡ 16 * blocks B - length B = omega (lenB, big) in
+    let p : pad X ≡ A ++ pad B =
+      ap (λ Y. Y ++ replicate n 0) (sym (take-append-drop 16 X)) ∙ append_assoc A B (replicate n 0)
+      ∙ ap (λ k. A ++ (B ++ replicate k 0)) nB in
+    let front : take 16 (A ++ pad B) ≡ A = take-append_of_le 16 A (pad B) (omega lenA) ∙ take_of_length-le A {i = 16} (omega lenA) in
+    let back : drop 16 (A ++ pad B) ≡ pad B =
+      drop-append_of_le 16 A (pad B) (omega lenA) ∙ ap (λ l. l ++ pad B) (drop_of_length-le A {i = 16} (omega lenA)) in
+    let right : blocks_upto (blocks X) (pad X) ≡ A ∷ blocks_upto (blocks B) (pad B) =
+      ap₂ blocks_upto b p ∙ ap₂ (λ a c. a ∷ blocks_upto (blocks B) c) front back in
+    left ∙ ap (λ l. A ∷ l) ih ∙ sym right
+
+-- What `update_padded` hashes is the blocks of the padded data.
+pub padded-blocks : (X : List ℕ) → padded X ≡ blocks_upto (blocks X) (pad X)
+padded-blocks X = padded-is (length X / 16) X refl
+
+-- ---- The tag
+
+-- With the key H times x, the tag of the padded data is the one of SP 800-38D.
+pub tag-is : (H X : List ℕ) → length H ≡ 16 → Bytes H → Bytes X →
+    big_endian 16 (absorb (mulx (of_big_endian H)) 0 (padded X)) ≡ ghash H (pad X)
+tag-is H X size bytes_H each =
+    let h = of_big_endian H in
+    let small = key-small H size bytes_H in
+    let size : length (pad X) ≡ 16 * blocks X = omega (length-append X (replicate (16 * blocks X - length X) 0), length-replicate {A = ℕ} (16 * blocks X - length X) 0) in
+    ap (λ L. big_endian 16 (absorb (mulx h) 0 L)) (padded-blocks X)
+    ∙ ap (big_endian 16) (sym (chain-is h 0 (blocks X) (pad X) small omega (bytes-pad X each)))
+    ∙ ap (λ m. big_endian 16 (chain h 0 m (pad X))) {x = blocks X} {y = length (pad X) / 16} (omega size)

@@ -5,7 +5,6 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub mod Bits
-pub mod Checks
 pub mod Digits
 pub mod Field
 pub mod Low

@@ -3,6 +3,9 @@
 
 -- Laws of POLYVAL, for the proofs of callers
 
+pub mod Checks
+pub mod Linear
+
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌^◌
 from Prim.Native.Nat use bit_or, bit_xor, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
