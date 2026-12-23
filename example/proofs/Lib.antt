@@ -5,7 +5,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.example.crate.needs use in_two-returns-goal
+from Rattle.example.crate.needs use ghash_of-returns-goal, in_two-returns-goal
+from Rattle.ghash.specs.Lemmas.Hash use bytes-of-items, tag-is
 from Rattle.polyval.specs use dot
 from Rattle.polyval.specs.Lemmas use absorb-append
 from std.Path use refl, sym
@@ -18,3 +19,10 @@ in_two-returns known =
     let first = known.update.ensures.value in
     let second = rw first at known.update-2.ensures.value in
     rw (known.finalize.ensures.value, second, known.new-hash.ensures.value, absorb-append dot _ _ _ _) refl
+
+-- The tag of `GHash` after `update_padded` is the one of SP 800-38D, by `tag-is`.
+pub ghash_of-returns {𝓁} : ghash_of-returns-goal {𝓁}
+ghash_of-returns known =
+    let tag = tag-is known.args.key.now known.args.data.now known.ranges.key-length
+      (bytes-of-items known.args.key.now known.ranges.key-items) (bytes-of-items known.args.data.now known.ranges.data-items) in
+    rw (known.finalize.ensures.value, known.update_padded.ensures.value, known.new-hash.ensures.value) tag

@@ -25,8 +25,16 @@ by way of the crate, which says so.
 
 [`ghash/specs/Nist.antt`](ghash/specs/Nist.antt) is a copy of `crypto/ghash/specs/Nist.antt` of
 [openssl-rattle](https://github.com/jiayaoqijia/openssl-rattle/tree/331dda2), under the GNU General Public License,
-version 3: GHASH as NIST SP 800-38D defines it. [`polyval/proofs/Checks.antt`](polyval/proofs/Checks.antt) is its
-`crypto/ghash/proofs/Checks.antt`, unchanged. Nothing else of it is used.
+version 3: GHASH as NIST SP 800-38D defines it. [`polyval/lemmas/Checks.antt`](polyval/lemmas/Checks.antt) is its
+`crypto/ghash/proofs/Checks.antt`, unchanged. [`ghash/lemmas/Times.antt`](ghash/lemmas/Times.antt) is its
+`crypto/ghash/proofs/Field.antt`, the laws of the standard's product, with the module names changed and the lemmas on
+powers of H left out. Nothing else of it is used.
+
+## aes-gcm-siv-rattle
+
+`byte_reverse`, `mulX_GHASH` and `reversed` in [`ghash/lemmas/AppendixA.antt`](ghash/lemmas/AppendixA.antt) are the
+definitions of `gcm_siv/specs/Rfc.antt` of [aes-gcm-siv-rattle](https://github.com/jiayaoqijia/aes-gcm-siv-rattle) at
+commit `1896470`, under the GNU General Public License, version 3, so that its POLYVAL can cite `appendix-a`.
 
 ## leanVM-rattle
 

@@ -3,6 +3,11 @@
 
 -- Laws of GHASH, for the proofs of callers
 
+pub mod AppendixA
+pub mod Hash
+pub mod Standard
+pub mod Times
+
 from Prim.Native.Nat use ℕ, ◌+◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
 from Rattle.ghash.specs use absorb, step

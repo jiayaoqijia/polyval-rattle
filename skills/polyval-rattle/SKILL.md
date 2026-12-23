@@ -8,8 +8,8 @@ license: GPL-3.0-only
 
 POLYVAL and GHASH, the universal hashes of AES-GCM-SIV and AES-GCM, as the Rust crates `polyval` 0.7.3 and `ghash`
 0.6.0 compute them in software. The contracts are proved, so your own proofs can build on them. The field product
-is proved to be the one of RFC 8452, so POLYVAL's tag is the RFC's. **That GHASH's tag is the one of SP 800-38D is
-tested, not proved.**
+is proved to be the one of RFC 8452, so POLYVAL's tag is the RFC's, and GHASH's tag is proved to be the one of SP
+800-38D (`tag-is` in `Rattle.ghash.specs.Lemmas.Hash`).
 
 ## Set up
 
@@ -76,6 +76,9 @@ below 2¹²⁸, and a block as `of_little_endian` of its bytes. A `GHash` is the
 | `absorb-append` (`Rattle.polyval.specs.Lemmas`) | `absorb t H S (A ++ B) ≡ absorb t H (absorb t H S A) B` |
 | `absorb-append` (`Rattle.ghash.specs.Lemmas`) | The same, for GHASH |
 | `absorb-same` | Two products that agree give the same sums |
+| `times-is-dot` (`Rattle.ghash.specs.Lemmas.Standard`) | `times a h ≡ dot a (mulx h)`: SP 800-38D's product is dot with the key times x |
+| `tag-is` (`Rattle.ghash.specs.Lemmas.Hash`) | The tag after `GHash::new` and `update_padded` is `ghash H (pad X)` of SP 800-38D |
+| `appendix-a` (`Rattle.ghash.specs.Lemmas.AppendixA`) | `polyval H X` is Appendix A's GHASH of the reversed key and blocks |
 
 The example's `in_two` shows two calls of `update` proved to be one over both lists:
 
@@ -99,5 +102,16 @@ in_two-returns known =
     rw (known.finalize.ensures.value, second, known.new-hash.ensures.value, absorb-append dot _ _ _ _) refl
 ```
 
-`polyval H X`, RFC 8452's POLYVAL, is the 16 bytes of `absorb dot` of the blocks from a sum of 0. Don't
-claim in a contract that GHASH's tag is SP 800-38D's: that is only tested.
+`polyval H X`, RFC 8452's POLYVAL, is the 16 bytes of `absorb dot` of the blocks from a sum of 0. For GHASH, the
+example's `ghash_of` shows the tag of `new`, `update_padded` and `finalize` proved equal to `ghash key (pad data)` of
+`Rattle.ghash.specs.Nist`:
+
+```antt
+ghash_of-returns known =
+    let tag = tag-is known.args.key.now known.args.data.now known.ranges.key-length
+      (bytes-of-items known.args.key.now known.ranges.key-items) (bytes-of-items known.args.data.now known.ranges.data-items) in
+    rw (known.finalize.ensures.value, known.update_padded.ensures.value, known.new-hash.ensures.value) tag
+```
+
+`appendix-a` (`Rattle.ghash.specs.Lemmas.AppendixA`) says that `polyval H X` is Appendix A's GHASH of the reversed
+key and blocks, for a crate that defines POLYVAL that way.

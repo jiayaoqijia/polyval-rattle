@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Hashes the vector of RFC 8452, Appendix A, and proves that hashing a message in two pieces gives the tag of the
-//! whole message.
+//! whole message, and that the tag of GHASH is the one of NIST SP 800-38D.
 
 #![targets("x86_64-linux")]
 
@@ -11,6 +11,8 @@ use polyval::Polyval;
 
 ghost { from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian };
 ghost { from Rattle.polyval.specs use absorb, dot };
+ghost { from Rattle.ghash.specs.Nist use ghash as gcm_ghash };
+ghost { from Rattle.ghash.specs.Nist use pad as gcm_pad };
 
 /// The tag of `a` and then `b`, hashed in two calls: it is the tag of the blocks of `a` followed by those of `b`
 pub fn in_two(key: &[u8; 16], a: &[[u8; 16]], b: &[[u8; 16]]) -> [u8; 16]
@@ -19,6 +21,15 @@ pub fn in_two(key: &[u8; 16], a: &[[u8; 16]], b: &[[u8; 16]]) -> [u8; 16]
     let mut hash = Polyval::new(key);
     hash.update(a);
     hash.update(b);
+    hash.finalize()
+}
+
+/// GHASH of the data, with zeros after it up to a whole number of blocks: the tag of SP 800-38D
+pub fn ghash_of(key: &[u8; 16], data: &[u8]) -> [u8; 16]
+    ensures { result ≡ gcm_ghash key.now (gcm_pad data.now) }
+{
+    let mut hash = GHash::new(key);
+    hash.update_padded(data);
     hash.finalize()
 }
 
@@ -35,7 +46,5 @@ fn main() {
     again.update_padded(&[x1, x2].concat());
     println!("same as RFC 8452: {}", again.verify(&expected).is_ok());
 
-    let mut g = GHash::new(&h);
-    g.update(&[x1, x2]);
-    println!("GHASH {:02x?}", g.finalize());
+    println!("GHASH {:02x?}", ghash_of(&h, &[x1, x2].concat()));
 }
