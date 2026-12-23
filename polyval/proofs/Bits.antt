@@ -1,0 +1,88 @@
+-- Copyright 2026 The polyval-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Bits: the reversal of a word, and multiplication by x
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.BitOrder use ReversesBits
+from Rattle.polyval.specs use P, reduce, reduce_bits
+from Rattle.polyval.specs.Software use rev
+from native.Bits use bit_and_comm, bit_xor-add-bit_and, bit_xor-zero, bit_xor_assoc, eq_of_test_bit-eq_of_lt, two-pow-mul-bit_and, test_bit, test_bit-mod-two-pow, test_bit-suc, test_bit-zero, test_bit_def,
+    test_bit_of_lt-two-pow, two-pow-le-two-pow
+from native.Bool use eqb, ltb
+from native.Nat use pow-suc
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub rev-small : (w n : ℕ) → rev w n < 2 ^ w
+unfolding rev
+rev-small zero n = omega
+rev-small (suc w) n = omega (rev-small w (n % 2 ^ w), pow-suc 2 w)
+
+pub rev-bit : (w n p : ℕ) → test_bit (rev w n) p ≡ (ltb p w && test_bit n (w - 1 - p))
+unfolding rev
+rev-bit zero n p = grind (test_bit_def 0 p)
+rev-bit (suc w) n zero =
+    let r : ℕ = rev w (n % 2 ^ w) in
+    grind (test_bit-zero (2 * r + n / 2 ^ w % 2), test_bit_def n w)
+rev-bit (suc w) n (suc p) =
+    let r : ℕ = rev w (n % 2 ^ w) in
+    let up : test_bit (2 * r + n / 2 ^ w % 2) (suc p) ≡ test_bit r p =
+      test_bit-suc (2 * r + n / 2 ^ w % 2) p ∙ ap (λ m. test_bit m p) omega in
+    grind (up, rev-bit w (n % 2 ^ w) p, test_bit-mod-two-pow w n (w - 1 - p))
+
+-- What `reverse_bits` gives is `rev`
+pub rev-of : (n r : ℕ) → r < 2 ^ 64 → ReversesBits 64 n r → r ≡ rev 64 n
+rev-of n r small rs =
+    eq_of_test_bit-eq_of_lt 64 r (rev 64 n) small (rev-small 64 n)
+      λ i lt. grind (test_bit_def r i, test_bit_def n (63 - i), rs i lt, rev-bit 64 n i)
+
+-- Only the coefficient of x^128 is left to reduce in a number below 2^129
+pub reduce-one : (p n : ℕ) → p < 2 ^ 129 → reduce_bits p (suc n) ≡ reduce_bits p 1
+unfolding reduce_bits
+reduce-one p zero small = refl
+reduce-one p (suc n) small =
+    let clear : test_bit p (128 + suc n) ≡ false =
+      test_bit_of_lt-two-pow 129 p (128 + suc n) small omega in
+    rw clear (reduce-one p n small)
+
+pub xor-zeros : (a b c d e : ℕ) → b ≡ 0 → c ≡ 0 → d ≡ 0 → e ≡ 0 →
+    bit_xor (bit_xor (bit_xor (bit_xor a b) c) d) e ≡ a
+xor-zeros a b c d e p q r s = simp (p, q, r, s, bit_xor-zero) refl
+
+pub xor-ones : (a b c d e : ℕ) → b ≡ 1 → c ≡ 2 ^ 127 → d ≡ 2 ^ 126 → e ≡ 2 ^ 121 →
+    bit_xor (bit_xor (bit_xor (bit_xor a b) c) d) e ≡ bit_xor a (bit_xor (2 ^ 128) P)
+xor-ones a b c d e p q r s =
+    let k : bit_xor (2 ^ 128) P ≡ bit_xor (bit_xor (bit_xor 1 (2 ^ 127)) (2 ^ 126)) (2 ^ 121) = refl in
+    rw (p, q, r, s, k) (simp (bit_xor_assoc) refl)
+
+-- The crate's mulx is the element times x, modulo P
+pub mulx-is : (v : ℕ) → v < 2 ^ 128 →
+    bit_xor (bit_xor (bit_xor (bit_xor (v * 2 ^ 1 % 2 ^ 128) (v / 2 ^ 127)) (v / 2 ^ 127 * 2 ^ 127 % 2 ^ 128))
+        (v / 2 ^ 127 * 2 ^ 126 % 2 ^ 128)) (v / 2 ^ 127 * 2 ^ 121 % 2 ^ 128)
+      ≡ reduce (v * 2)
+unfolding reduce reduce_bits
+mulx-is v small =
+    let once : reduce_bits (v * 2) 256 ≡ cond (test_bit (v * 2) 128) (bit_xor (v * 2) P) (v * 2) =
+      reduce-one (v * 2) 255 omega in
+    let cases : (v < 2 ^ 127) ⊎ (2 ^ 127 ≤ v) = omega in
+    let w : ℕ = v * 2 ^ 1 % 2 ^ 128 in
+    elim cases [
+      inl lo ↦
+        let top : test_bit (v * 2) 128 ≡ false = test_bit_of_lt-two-pow 128 (v * 2) 128 omega omega in
+        let code = xor-zeros w (v / 2 ^ 127) (v / 2 ^ 127 * 2 ^ 127 % 2 ^ 128) (v / 2 ^ 127 * 2 ^ 126 % 2 ^ 128)
+          (v / 2 ^ 127 * 2 ^ 121 % 2 ^ 128) omega omega omega omega in
+        let same : w ≡ v * 2 = omega in
+        code ∙ same ∙ sym (once ∙ ap (λ t. cond t (bit_xor (v * 2) P) (v * 2)) top)
+    | inr up ↦
+        let wide : v * 2 ≡ bit_xor w (2 ^ 128) =
+          let none : bit_and (2 ^ 128 * 1) w ≡ 0 = two-pow-mul-bit_and 128 1 w omega in
+          omega (bit_xor-add-bit_and w (2 ^ 128), bit_and_comm w (2 ^ 128), none) in
+        let top : test_bit (v * 2) 128 ≡ true = grind (test_bit_def (v * 2) 128) in
+        let code = xor-ones w (v / 2 ^ 127) (v / 2 ^ 127 * 2 ^ 127 % 2 ^ 128) (v / 2 ^ 127 * 2 ^ 126 % 2 ^ 128)
+          (v / 2 ^ 127 * 2 ^ 121 % 2 ^ 128) omega omega omega omega in
+        let folded : bit_xor (v * 2) P ≡ bit_xor w (bit_xor (2 ^ 128) P) =
+          ap (λ t. bit_xor t P) wide ∙ bit_xor_assoc w (2 ^ 128) P in
+        code ∙ sym folded ∙ sym (once ∙ ap (λ t. cond t (bit_xor (v * 2) P) (v * 2)) top)
+    ]

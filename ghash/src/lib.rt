@@ -1,0 +1,97 @@
+// Copyright 2026 The polyval-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! GHASH, the universal hash of AES-GCM (NIST SP 800-38D), as the Rust crate `ghash` 0.6.0 computes it: POLYVAL with
+//! the key times x, and each block, the key and the tag with their bytes in the reverse order (RFC 8452, appendix A).
+//!
+//! A contract sees a block as the number whose bytes it lists, the most significant first, as SP 800-38D reads it.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::slice::copy_chunk_at;
+use polyval::{Error, FieldElement, Polyval};
+use std::marker::Model;
+
+ghost { from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian };
+ghost { use Rattle.polyval.specs as pv };
+
+/// GHASH with a key. It holds POLYVAL, whose key is H times x and whose sum is that of GHASH.
+#[derive(Clone, Drop)]
+pub struct GHash(Polyval);
+
+impl Model for GHash {
+    ghost Value = { pv.State };
+    ghost GHash = { λ inner. inner };
+}
+
+impl GHash {
+    /// GHASH with the key `h`, and nothing hashed yet
+    pub fn new(h: &[u8; 16]) -> GHash
+        ensures { result ≡ pv.state (pv.mulx (of_big_endian h.now)) 0 }
+    {
+        // The crate reads the key with the least significant byte first and reverses it: that is the number read with
+        // the most significant byte first.
+        let h_polyval = FieldElement::from_u128(u128::from_be_bytes(*h)).mulx();
+        GHash(Polyval::new(&h_polyval.to_bytes()))
+    }
+
+    /// Hashes one block: POLYVAL of the block with its bytes in the reverse order
+    pub fn proc_block(&mut self, x: &[u8; 16])
+        ensures { self.new ≡ pv.state self.old.key (specs.step self.old.key self.old.sum x.now) }
+    {
+        let reversed = u128::from_be_bytes(*x).to_le_bytes();
+        self.0.proc_block(&reversed);
+    }
+
+    /// Hashes the blocks, one after the other
+    pub fn update(&mut self, blocks: &[[u8; 16]])
+        ensures { self.new ≡ pv.state self.old.key (specs.absorb self.old.key self.old.sum blocks.now) }
+    {
+        let mut i = 0;
+        while i < blocks.len() {
+            self.proc_block(&blocks[i]);
+            i += 1;
+        }
+    }
+
+    /// Hashes the bytes, with zeros after them up to a whole number of blocks
+    pub fn update_padded(&mut self, data: &[u8])
+        ensures { self.new ≡ pv.state self.old.key (specs.absorb self.old.key self.old.sum (pv.padded data.now)) }
+    {
+        let full = data.len() / 16;
+        let mut i = 0;
+        while i < full {
+            self.proc_block(&copy_chunk_at::<u8, 16>(data, 16 * i));
+            i += 1;
+        }
+        let rest = data.len() % 16;
+        if rest != 0 {
+            let mut last = [0u8; 16];
+            last.split_at_mut(rest).0.copy_from_slice(data.split_at(16 * full).1);
+            self.proc_block(&last);
+        }
+    }
+
+    /// The tag: the sum, as 16 bytes with the most significant first
+    pub fn finalize(self) -> [u8; 16]
+        ensures { result ≡ big_endian 16 self.sum }
+    {
+        let tag = self.0.finalize();
+        u128::from_le_bytes(tag).to_be_bytes()
+    }
+
+    /// Whether the tag is `expected`. It reads all of both, wherever they differ.
+    pub fn verify(self, expected: &[u8; 16]) -> Result<(), Error>
+        ensures { (result ≡ Ok tt) ↔ (big_endian 16 self.sum ≡ expected.now) }
+    {
+        let tag = self.finalize();
+        let mut differ: u8 = 0;
+        let mut i: usize = 0;
+        while i < 16 {
+            differ |= tag[i] ^ expected[i];
+            i += 1;
+        }
+        if differ == 0 { Ok(()) } else { Err(Error) }
+    }
+}

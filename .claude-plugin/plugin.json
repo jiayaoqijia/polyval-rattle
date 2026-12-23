@@ -1,0 +1,12 @@
+{
+  "name": "polyval-rattle",
+  "version": "0.1.0",
+  "description": "Use polyval-rattle, the proved ports of the Rust crates polyval and ghash for Rattle: the universal hashes of AES-GCM-SIV and AES-GCM, in pieces or whole, by the crates' carry-less multiplication without secret branches or tables.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/polyval-rattle",
+  "repository": "https://github.com/jiayaoqijia/polyval-rattle"
+}

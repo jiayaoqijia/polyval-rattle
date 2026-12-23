@@ -1,0 +1,123 @@
+-- Copyright 2026 The polyval-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- POLYVAL of RFC 8452, section 3. A polynomial over GF(2) is the number whose bit i is its coefficient of x^i, and a
+-- block of 16 bytes is the polynomial of the number that they write, the least significant byte first.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use big_endian, little_endian, of_big_endian, of_little_endian
+from native.Bits use test_bit
+from native.Bool use eqb
+from native.List use drop, get_or, length, replicate, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+pub mod Lemmas
+pub mod Software
+pub mod Steps
+
+from Rattle.polyval.specs.Software use karatsuba, mont
+
+-- ---- Polynomials
+
+-- The product of the low n coefficients of a and the polynomial b, added to `product`: for each i below n where a has
+-- x^i, b × x^i. The sum of two polynomials is their exclusive or. This is `K.clmul` of leanVM's Lean specification,
+-- by way of leanVM-rattle.
+abbrev pub carryless_from : (n a b product : ℕ) → ℕ
+carryless_from zero _ _ product = product
+carryless_from (suc n) a b product = carryless_from n (a / 2) (b * 2) (cond (eqb (a % 2) 1) (bit_xor product b) product)
+
+-- The product of two polynomials of degree below 64
+unfoldable pub carryless : (a b : ℕ) → ℕ
+carryless a b = carryless_from 64 a b 0
+
+-- The product of any a and a polynomial b of degree below 128
+abbrev pub clmul : ℕ → ℕ → ℕ
+clmul a b = carryless_from 128 b a 0
+
+-- The polynomial of POLYVAL: x^128 + x^127 + x^126 + x^121 + 1
+abbrev pub P : ℕ
+P = 2 ^ 128 + 2 ^ 127 + 2 ^ 126 + 2 ^ 121 + 1
+
+-- p with its coefficients of x^128 to x^(128 + n - 1) taken away by multiples of P, the highest first
+unfoldable pub reduce_bits : ℕ → ℕ → ℕ
+reduce_bits p zero = p
+reduce_bits p (suc n) = reduce_bits (cond (test_bit p (128 + n)) (bit_xor p (P * 2 ^ n)) p) n
+
+-- p modulo P, for a p of degree below 384
+abbrev pub reduce : ℕ → ℕ
+reduce p = reduce_bits p 256
+
+-- x^-128 modulo P, which section 3 gives as x^127 + x^124 + x^121 + x^114 + 1
+abbrev pub XINV : ℕ
+XINV = 2 ^ 127 + 2 ^ 124 + 2 ^ 121 + 2 ^ 114 + 1
+
+-- ---- Section 3
+
+-- dot(a, b) = a × b × x^-128, modulo P
+abbrev pub dot : ℕ → ℕ → ℕ
+dot a b = reduce (clmul (clmul a b) XINV)
+
+-- What the Montgomery reduction gives for a product p: p × x^-128 modulo P
+abbrev pub montgomery : ℕ → ℕ
+montgomery p = reduce (clmul p XINV)
+
+-- mulX_POLYVAL of appendix A: the element times x, modulo P
+abbrev pub mulx : ℕ → ℕ
+mulx v = reduce (v * 2)
+
+-- The product of a and b as the crate's software computes it. `product-is` in the proofs shows that it is dot(a, b),
+-- for a and b below 2^128.
+abbrev pub product : ℕ → ℕ → ℕ
+product a b = mont (karatsuba a b)
+
+-- S_j = dot(S_(j-1) + X_j, H): one block of the hash, with `times` for the product
+abbrev pub step : (times : ℕ → ℕ → ℕ) (H S : ℕ) → List ℕ → ℕ
+step times H S X = times (bit_xor S (of_little_endian X)) H
+
+-- The sum after the blocks, from S
+unfoldable pub absorb : (times : ℕ → ℕ → ℕ) (H S : ℕ) → List (List ℕ) → ℕ
+absorb times H S [] = S
+absorb times H S (X ∷ rest) = absorb times H (step times H S X) rest
+
+-- The first n blocks of 16 bytes
+unfoldable pub blocks_upto : ℕ → List ℕ → List (List ℕ)
+blocks_upto zero X = []
+blocks_upto (suc n) X = take 16 X ∷ blocks_upto n (drop 16 X)
+
+-- The whole blocks of X
+abbrev pub blocks_of : List ℕ → List (List ℕ)
+blocks_of X = blocks_upto (length X / 16) X
+
+-- POLYVAL(H, X_1, ..., X_s) = S_s, with S_0 = 0, for the blocks X_1 to X_s of X
+abbrev pub polyval : (H X : List ℕ) → List ℕ
+polyval H X = little_endian 16 (absorb dot (of_little_endian H) 0 (blocks_of X))
+
+-- ---- What the crate adds
+
+-- X with the fewest zeros after it that make whole blocks of it
+abbrev pub pad : List ℕ → List ℕ
+pad X = X ++ replicate (16 * ((length X + 15) / 16) - length X) 0
+
+-- The blocks that `update_padded` hashes: the whole blocks of X, and then the rest of X with zeros after it, if there
+-- is a rest
+abbrev pub padded : List ℕ → List (List ℕ)
+padded X =
+    blocks_upto (length X / 16) X
+      ++ cond (eqb (length X % 16) 0) [] [ drop (16 * (length X / 16)) X ++ replicate (16 - length X % 16) 0 ]
+
+-- The element with its 16 bytes in the reverse order
+abbrev pub byte_reversed : ℕ → ℕ
+byte_reversed n = of_big_endian (little_endian 16 n)
+
+-- The four words of a product, the least significant first, as one number
+abbrev pub wide : List ℕ → ℕ
+wide v = get_or v 0 0 + get_or v 1 0 * 2 ^ 64 + get_or v 2 0 * 2 ^ 128 + get_or v 3 0 * 2 ^ 192
+
+-- What `Polyval` holds: the key H, and the sum so far
+pub record State : Type 0 where
+  pub key : ℕ
+  pub sum : ℕ
+
+abbrev pub state : ℕ → ℕ → State
+state h y = record { key = h; sum = y }

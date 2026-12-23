@@ -1,0 +1,327 @@
+-- Copyright 2026 The polyval-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The crate's product is RFC 8452's: Karatsuba's words are the carry-less product, and the reduction multiplies it
+-- by x^-128 modulo P.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.polyval.specs use carryless, carryless_from, wide
+from Rattle.polyval.specs.Software use karatsuba
+from Rattle.polyval.crate.proofs.Bits use rev-bit, rev-small
+from Rattle.polyval.crate.proofs.Digits use mask
+from Rattle.polyval.crate.proofs.Low use apart, low_half
+from Rattle.polyval.crate.proofs.Reversed use whole_product
+from Rattle.polyval.specs.Software use bmul, rev
+from Rattle.polyval.specs.Steps use interchanged, one_bit, times_power
+from native.Bits use
+    eq_of_test_bit-eq, test_bit, test_bit-bit_xor, test_bit-mul-two-pow, bit_and_comm, bit_xor-add-bit_and, bit_xor-div-two-pow, bit_xor-mod-two-pow, bit_xor-zero, bit_xor_assoc,
+    bit_xor_comm, bit_xor_self, two-pow-mul-bit_and, zero-bit_xor, bit_and-two-pow-sub-one, bit_xor-lt-two-pow
+from native.Nat use div-div-eq-div-mul, pow-add, pow-suc
+from native.Bool use leb, ltb
+from native.List use get_or
+from std.Bool use true, ◌&&◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Exclusive or and sums
+
+-- Below 2^k, a sum with a multiple of 2^k is their exclusive or.
+pub add-xor : (k a b : ℕ) → a < 2 ^ k → a + 2 ^ k * b ≡ bit_xor a (2 ^ k * b)
+add-xor k a b small =
+    let none : bit_and a (2 ^ k * b) ≡ 0 = bit_and_comm a (2 ^ k * b) ∙ two-pow-mul-bit_and k b a small in
+    let sum = bit_xor-add-bit_and a (2 ^ k * b) in
+    sym (omega (sum, none))
+
+pick : (x b c : ℕ) → x < 2 → x * bit_xor b c ≡ bit_xor (x * b) (x * c)
+pick zero b c _ =
+    let l : 0 * bit_xor b c ≡ 0 = omega in
+    let r1 : 0 * b ≡ 0 = omega in
+    let r2 : 0 * c ≡ 0 = omega in
+    l ∙ sym (ap₂ bit_xor r1 r2)
+pick (suc zero) b c _ =
+    let l : 1 * bit_xor b c ≡ bit_xor b c = omega in
+    let r1 : 1 * b ≡ b = omega in
+    let r2 : 1 * c ≡ c = omega in
+    l ∙ sym (ap₂ bit_xor r1 r2)
+pick (suc (suc _)) _ _ never = absurd (omega never)
+
+pick2 : (x y b : ℕ) → x < 2 → y < 2 → bit_xor x y * b ≡ bit_xor (x * b) (y * b)
+pick2 zero y b _ _ =
+    let r1 : 0 * b ≡ 0 = omega in
+    ap (λ v. v * b) (zero-bit_xor y) ∙ sym (ap (λ v. bit_xor v (y * b)) r1 ∙ zero-bit_xor (y * b))
+pick2 (suc zero) zero b _ _ =
+    let r2 : 0 * b ≡ 0 = omega in
+    sym (ap (bit_xor (1 * b)) r2 ∙ bit_xor-zero (1 * b))
+pick2 (suc zero) (suc zero) b _ _ =
+    let l : 0 * b ≡ 0 = omega in
+    l ∙ sym (bit_xor_self (1 * b))
+pick2 (suc zero) (suc (suc _)) _ _ never = absurd (omega never)
+pick2 (suc (suc _)) _ _ never _ = absurd (omega never)
+
+-- ---- The carry-less product is linear in each factor
+
+pub cf-xor-b : (n a b c : ℕ) → carryless_from n a (bit_xor b c) 0 ≡ bit_xor (carryless_from n a b 0) (carryless_from n a c 0)
+cf-xor-b zero a b c = refl
+cf-xor-b (suc n) a b c =
+    let u = carryless_from n (a / 2) b 0 in
+    let v = carryless_from n (a / 2) c 0 in
+    one_bit n a (bit_xor b c)
+    ∙ ap₂ bit_xor (pick (a % 2) b c omega) (ap (λ w. 2 * w) (cf-xor-b n (a / 2) b c) ∙ times_power 1 u v)
+    ∙ interchanged (a % 2 * b) (a % 2 * c) (2 * u) (2 * v)
+    ∙ sym (ap₂ bit_xor (one_bit n a b) (one_bit n a c))
+
+pub cf-xor-a : (n a a' b : ℕ) → carryless_from n (bit_xor a a') b 0 ≡ bit_xor (carryless_from n a b 0) (carryless_from n a' b 0)
+cf-xor-a zero a a' b = refl
+cf-xor-a (suc n) a a' b =
+    let u = carryless_from n (a / 2) b 0 in
+    let v = carryless_from n (a' / 2) b 0 in
+    let low : bit_xor a a' % 2 ≡ bit_xor (a % 2) (a' % 2) = bit_xor-mod-two-pow 1 a a' in
+    let high : bit_xor a a' / 2 ≡ bit_xor (a / 2) (a' / 2) = bit_xor-div-two-pow 1 a a' in
+    one_bit n (bit_xor a a') b
+    ∙ ap₂ bit_xor (ap (λ x. x * b) low ∙ pick2 (a % 2) (a' % 2) b omega omega)
+        (ap (λ x. 2 * carryless_from n x b 0) high ∙ ap (λ w. 2 * w) (cf-xor-a n (a / 2) (a' / 2) b) ∙ times_power 1 u v)
+    ∙ interchanged (a % 2 * b) (a' % 2 * b) (2 * u) (2 * v)
+    ∙ sym (ap₂ bit_xor (one_bit n a b) (one_bit n a' b))
+
+pub cf-shift-b : (k n a b : ℕ) → carryless_from n a (2 ^ k * b) 0 ≡ 2 ^ k * carryless_from n a b 0
+cf-shift-b k zero a b = omega
+cf-shift-b k (suc n) a b =
+    let u = carryless_from n (a / 2) b 0 in
+    let first : a % 2 * (2 ^ k * b) ≡ 2 ^ k * (a % 2 * b) = omega in
+    let later : 2 * (2 ^ k * u) ≡ 2 ^ k * (2 * u) = omega in
+    one_bit n a (2 ^ k * b)
+    ∙ ap₂ bit_xor first (ap (λ w. 2 * w) (cf-shift-b k n (a / 2) b) ∙ later)
+    ∙ sym (times_power k (a % 2 * b) (2 * u))
+    ∙ ap (λ w. 2 ^ k * w) (sym (one_bit n a b))
+
+-- The first m bits of a, and the rest.
+pub cf-split : (m n k a0 a1 b : ℕ) → k ≡ m + n → a0 < 2 ^ m →
+    carryless_from k (a0 + 2 ^ m * a1) b 0 ≡ bit_xor (carryless_from m a0 b 0) (2 ^ m * carryless_from n a1 b 0)
+cf-split zero n k a0 a1 b is small =
+    let none : a0 + 2 ^ 0 * a1 ≡ a1 = omega in
+    let one : 2 ^ 0 * carryless_from n a1 b 0 ≡ carryless_from n a1 b 0 = omega in
+    let kn : k ≡ n = omega is in
+    ap₂ (λ j x. carryless_from j x b 0) kn none ∙ sym (zero-bit_xor _ ∙ one)
+cf-split (suc m) n k a0 a1 b is small =
+    let up : 2 ^ suc m ≡ 2 * 2 ^ m = pow-suc 2 m ∙ omega in
+    let a = a0 + 2 ^ suc m * a1 in
+    let bit : a % 2 ≡ a0 % 2 = rw up omega in
+    let rest : a / 2 ≡ a0 / 2 + 2 ^ m * a1 = rw up omega in
+    let u = carryless_from m (a0 / 2) b 0 in
+    let v = carryless_from n a1 b 0 in
+    let inner = cf-split m n (m + n) (a0 / 2) a1 b refl (omega (rw up at small)) in
+    let kn : k ≡ suc (m + n) = omega is in
+    ap (λ j. carryless_from j a b 0) kn
+    ∙ one_bit (m + n) a b
+    ∙ ap₂ bit_xor (ap (λ x. x * b) bit) (ap (λ x. 2 * carryless_from (m + n) x b 0) rest ∙ ap (λ w. 2 * w) inner ∙ times_power 1 u (2 ^ m * v))
+    ∙ sym (bit_xor_assoc (a0 % 2 * b) (2 * u) (2 * (2 ^ m * v)))
+    ∙ ap₂ bit_xor (sym (one_bit m a0 b)) (let last : 2 * (2 ^ m * v) ≡ 2 ^ suc m * v = rw up omega in last)
+
+-- ---- Bits of shifted numbers, for identities of exclusive ors
+
+pub tb-shift : (k n i : ℕ) → test_bit (2 ^ k * n) i ≡ (leb k i && test_bit n (i - k))
+tb-shift k n i =
+    let turned : 2 ^ k * n ≡ n * 2 ^ k = omega in
+    ap (λ v. test_bit v i) turned ∙ test_bit-mul-two-pow k n i
+
+pub xor4 : (h a b c d : ℕ) → bit_xor h (bit_xor (bit_xor (bit_xor a b) (bit_xor c d)) (bit_xor a d)) ≡ bit_xor h (bit_xor b c)
+xor4 h a b c d = eq_of_test_bit-eq _ _ (λ i. simp (test_bit-bit_xor) grind_qf)
+
+pub ac8 : (x a b c d e f g : ℕ) →
+    bit_xor (bit_xor (bit_xor x (bit_xor a (bit_xor b c))) (bit_xor d (bit_xor e f))) g
+    ≡ bit_xor (bit_xor (bit_xor x a) (bit_xor b e)) (bit_xor (bit_xor c f) (bit_xor d g))
+ac8 x a b c d e f g = eq_of_test_bit-eq _ _ (λ i. simp (test_bit-bit_xor) grind_qf)
+
+-- Karatsuba's identity, on the halves of the four products
+pub ka : (L00 H00 L01 H01 L10 H10 L11 H11 : ℕ) →
+    bit_xor (bit_xor (bit_xor L00 (2 ^ 64 * bit_xor H00 (bit_xor (bit_xor (bit_xor L00 L01) (bit_xor L10 L11)) (bit_xor L00 L11))))
+        (2 ^ 128 * bit_xor L11 (bit_xor (bit_xor (bit_xor H00 H01) (bit_xor H10 H11)) (bit_xor H00 H11)))) (2 ^ 192 * H11)
+    ≡ bit_xor (bit_xor (bit_xor L00 (2 ^ 64 * H00)) (bit_xor (2 ^ 64 * L01) (2 ^ 128 * H01)))
+        (bit_xor (bit_xor (2 ^ 64 * L10) (2 ^ 128 * H10)) (bit_xor (2 ^ 128 * L11) (2 ^ 192 * H11)))
+ka L00 H00 L01 H01 L10 H10 L11 H11 =
+    let w1 = xor4 H00 L00 L01 L10 L11 in
+    let w2 = xor4 L11 H00 H01 H10 H11 in
+    let s1 : 2 ^ 64 * bit_xor H00 (bit_xor L01 L10) ≡ bit_xor (2 ^ 64 * H00) (bit_xor (2 ^ 64 * L01) (2 ^ 64 * L10)) =
+      times_power 64 H00 (bit_xor L01 L10) ∙ ap (bit_xor (2 ^ 64 * H00)) (times_power 64 L01 L10) in
+    let s2 : 2 ^ 128 * bit_xor L11 (bit_xor H01 H10) ≡ bit_xor (2 ^ 128 * L11) (bit_xor (2 ^ 128 * H01) (2 ^ 128 * H10)) =
+      times_power 128 L11 (bit_xor H01 H10) ∙ ap (bit_xor (2 ^ 128 * L11)) (times_power 128 H01 H10) in
+    ap₂ (λ u v. bit_xor (bit_xor (bit_xor L00 u) v) (2 ^ 192 * H11)) (ap (λ w. 2 ^ 64 * w) w1 ∙ s1) (ap (λ w. 2 ^ 128 * w) w2 ∙ s2)
+    ∙ ac8 L00 (2 ^ 64 * H00) (2 ^ 64 * L01) (2 ^ 64 * L10) (2 ^ 128 * L11) (2 ^ 128 * H01) (2 ^ 128 * H10) (2 ^ 192 * H11)
+
+-- ---- BearSSL's bmul64, by leanVM-rattle's proofs
+
+pub bmul-is : (x y : ℕ) → y < 2 ^ 64 → bmul x y ≡ carryless x y % 2 ^ 64
+unfolding mask
+bmul-is x y small = low_half x y small
+
+pub bmul-small : (x y : ℕ) → y < 2 ^ 64 → bmul x y < 2 ^ 64
+bmul-small x y small = omega (bmul-is x y small)
+
+pub rev-xor : (a b : ℕ) → rev 64 (bit_xor a b) ≡ bit_xor (rev 64 a) (rev 64 b)
+rev-xor a b = eq_of_test_bit-eq _ _ (λ i.
+    rev-bit 64 (bit_xor a b) i ∙ ap (λ t. ltb i 64 && t) (test_bit-bit_xor a b (64 - 1 - i))
+    ∙ grind_qf only (rev-bit 64 a i, rev-bit 64 b i, test_bit-bit_xor (rev 64 a) (rev 64 b) i))
+
+-- The high half of a word's product, from the reversed words
+abbrev pub high : ℕ → ℕ → ℕ
+high a b = rev 64 (bmul (rev 64 a) (rev 64 b)) / 2
+
+pub high-small : (a b : ℕ) → high a b < 2 ^ 64
+high-small a b = omega (rev-small 64 (bmul (rev 64 a) (rev 64 b)))
+
+turn : (n i : ℕ) → i < 64 → test_bit (rev 64 n) i ≡ test_bit n (63 - i)
+turn n i below =
+    let inside : ltb i 64 ≡ true = grind only (below) in
+    let at : 64 - 1 - i ≡ 63 - i = omega in
+    rev-bit 64 n i ∙ ap (λ t. t && test_bit n (64 - 1 - i)) inside ∙ ap (test_bit n) at
+
+-- The whole product of two words
+pub full64 : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → carryless a b ≡ bit_xor (bmul a b) (2 ^ 64 * high a b)
+unfolding carryless
+full64 a b a_small b_small =
+    let a' = rev 64 a in
+    let b' = rev 64 b in
+    let low = bmul a b in
+    let turned = bmul a' b' in
+    let back = rev 64 turned in
+    let low_small : low < 2 ^ 64 = bmul-small a b b_small in
+    let whole = whole_product a b a' b' low turned back b_small (rev-small 64 b)
+      (λ i below. turn a i below) (λ i below. turn b i below)
+      (bmul-is a b b_small) (bmul-is a' b' (rev-small 64 b)) (rev-small 64 turned)
+      (λ i below. turn turned i below) in
+    let place : back / 2 ^ 1 * 2 ^ 64 % 2 ^ 128 ≡ 2 ^ 64 * (back / 2) = omega (rev-small 64 turned) in
+    let none : bit_and (2 ^ 64 * (back / 2)) low ≡ 0 = two-pow-mul-bit_and 64 (back / 2) low low_small in
+    sym whole ∙ ap (λ v. bit_or v low) place ∙ apart (2 ^ 64 * (back / 2)) low none ∙ bit_xor_comm (2 ^ 64 * (back / 2)) low
+
+-- ---- Karatsuba
+
+-- A word and a multiple of 2^64 above it, in two numbers that are equal, are equal.
+parts : (L H L' H' : ℕ) → L < 2 ^ 64 → L' < 2 ^ 64 → bit_xor L (2 ^ 64 * H) ≡ bit_xor L' (2 ^ 64 * H') → (L ≡ L') × (H ≡ H')
+parts L H L' H' l l' e =
+    let both : L + 2 ^ 64 * H ≡ L' + 2 ^ 64 * H' = add-xor 64 L H l ∙ e ∙ sym (add-xor 64 L' H' l') in
+    (omega (both), omega (both))
+
+-- The sum of two numbers of that form
+pairs : (L H L' H' : ℕ) →
+    bit_xor (bit_xor L (2 ^ 64 * H)) (bit_xor L' (2 ^ 64 * H')) ≡ bit_xor (bit_xor L L') (2 ^ 64 * bit_xor H H')
+pairs L H L' H' = interchanged L (2 ^ 64 * H) L' (2 ^ 64 * H') ∙ ap (bit_xor (bit_xor L L')) (sym (times_power 64 H H'))
+
+-- Moved up a word
+up : (k L H : ℕ) → 2 ^ k * bit_xor L (2 ^ 64 * H) ≡ bit_xor (2 ^ k * L) (2 ^ (k + 64) * H)
+up k L H =
+    let twice : 2 ^ k * (2 ^ 64 * H) ≡ 2 ^ (k + 64) * H = rw (pow-add 2 k 64) omega in
+    times_power k L (2 ^ 64 * H) ∙ ap (bit_xor (2 ^ k * L)) twice
+
+sh2 : (x : ℕ) → 2 ^ 64 * (2 ^ 64 * x) ≡ 2 ^ 128 * x
+sh2 x = omega
+
+-- Karatsuba's four words are the carry-less product of y and h, y's bits first.
+pub kar-is : (h y : ℕ) → h < 2 ^ 128 → y < 2 ^ 128 → wide (karatsuba h y) ≡ carryless_from 128 y h 0
+unfolding carryless
+kar-is h y h_small y_small =
+    let h0 = bit_and h 18446744073709551615 in
+    let h1 = h / 2 ^ 64 in
+    let y0 = bit_and y 18446744073709551615 in
+    let y1 = y / 2 ^ 64 in
+    let h0_is : h0 ≡ h % 2 ^ 64 = bit_and-two-pow-sub-one 64 h in
+    let y0_is : y0 ≡ y % 2 ^ 64 = bit_and-two-pow-sub-one 64 y in
+    let h0s : h0 < 2 ^ 64 = omega (h0_is) in
+    let y0s : y0 < 2 ^ 64 = omega (y0_is) in
+    let h1s : h1 < 2 ^ 64 = omega (h_small) in
+    let y1s : y1 < 2 ^ 64 = omega (y_small) in
+    let h2 = bit_xor h0 h1 in
+    let y2 = bit_xor y0 y1 in
+    let h2s : h2 < 2 ^ 64 = bit_xor-lt-two-pow 64 h0 h1 h0s h1s in
+    let y2s : y2 < 2 ^ 64 = bit_xor-lt-two-pow 64 y0 y1 y0s y1s in
+    let L00 = bmul y0 h0 in
+    let L01 = bmul y0 h1 in
+    let L10 = bmul y1 h0 in
+    let L11 = bmul y1 h1 in
+    let L22 = bmul y2 h2 in
+    let H00 = high y0 h0 in
+    let H01 = high y0 h1 in
+    let H10 = high y1 h0 in
+    let H11 = high y1 h1 in
+    let H22 = high y2 h2 in
+    let F00 = full64 y0 h0 y0s h0s in
+    let F01 = full64 y0 h1 y0s h1s in
+    let F10 = full64 y1 h0 y1s h0s in
+    let F11 = full64 y1 h1 y1s h1s in
+    let F22 = full64 y2 h2 y2s h2s in
+    -- The middle product is the sum of the four
+    let middle : carryless y2 h2 ≡ bit_xor (bit_xor (carryless y0 h0) (carryless y0 h1)) (bit_xor (carryless y1 h0) (carryless y1 h1)) =
+      cf-xor-a 64 y0 y1 h2 ∙ ap₂ bit_xor (cf-xor-b 64 y0 h0 h1) (cf-xor-b 64 y1 h0 h1) in
+    let sum4 : bit_xor L22 (2 ^ 64 * H22)
+        ≡ bit_xor (bit_xor (bit_xor L00 L01) (bit_xor L10 L11)) (2 ^ 64 * bit_xor (bit_xor H00 H01) (bit_xor H10 H11)) =
+      sym F22 ∙ middle ∙ ap₂ bit_xor (ap₂ bit_xor F00 F01 ∙ pairs L00 H00 L01 H01) (ap₂ bit_xor F10 F11 ∙ pairs L10 H10 L11 H11)
+      ∙ pairs (bit_xor L00 L01) (bit_xor H00 H01) (bit_xor L10 L11) (bit_xor H10 H11) in
+    let lows = bit_xor-lt-two-pow 64 (bit_xor L00 L01) (bit_xor L10 L11)
+      (bit_xor-lt-two-pow 64 L00 L01 (bmul-small y0 h0 h0s) (bmul-small y0 h1 h1s))
+      (bit_xor-lt-two-pow 64 L10 L11 (bmul-small y1 h0 h0s) (bmul-small y1 h1 h1s)) in
+    let split = parts L22 H22 _ _ (bmul-small y2 h2 h2s) lows sum4 in
+    -- The code's high half of the middle product
+    let r0 = bmul (rev 64 y0) (rev 64 h0) in
+    let r1 = bmul (rev 64 y1) (rev 64 h1) in
+    let r2 = bmul (bit_xor (rev 64 y0) (rev 64 y1)) (bit_xor (rev 64 h0) (rev 64 h1)) in
+    let turned : r2 ≡ bmul (rev 64 y2) (rev 64 h2) = sym (ap₂ bmul (rev-xor y0 y1) (rev-xor h0 h1)) in
+    let top : rev 64 (bit_xor r2 (bit_xor r0 r1)) / 2 ≡ bit_xor H22 (bit_xor H00 H11) =
+      ap (λ v. v / 2) (rev-xor r2 (bit_xor r0 r1) ∙ ap (bit_xor (rev 64 r2)) (rev-xor r0 r1))
+      ∙ bit_xor-div-two-pow 1 (rev 64 r2) (bit_xor (rev 64 r0) (rev 64 r1))
+      ∙ ap₂ bit_xor (ap (λ v. rev 64 v / 2) turned) (bit_xor-div-two-pow 1 (rev 64 r0) (rev 64 r1)) in
+    -- The words
+    let w1 = bit_xor H00 (bit_xor L22 (bit_xor L00 L11)) in
+    let w2 = bit_xor L11 (bit_xor H22 (bit_xor H00 H11)) in
+    let w1s : w1 < 2 ^ 64 = bit_xor-lt-two-pow 64 _ _ (high-small y0 h0)
+      (bit_xor-lt-two-pow 64 _ _ (bmul-small y2 h2 h2s) (bit_xor-lt-two-pow 64 _ _ (bmul-small y0 h0 h0s) (bmul-small y1 h1 h1s))) in
+    let w2s : w2 < 2 ^ 64 = bit_xor-lt-two-pow 64 _ _ (bmul-small y1 h1 h1s)
+      (bit_xor-lt-two-pow 64 _ _ (high-small y2 h2) (bit_xor-lt-two-pow 64 _ _ (high-small y0 h0) (high-small y1 h1))) in
+    let L00s = bmul-small y0 h0 h0s in
+    let as_xor : L00 + w1 * 2 ^ 64 + w2 * 2 ^ 128 + H11 * 2 ^ 192
+        ≡ bit_xor (bit_xor (bit_xor L00 (2 ^ 64 * w1)) (2 ^ 128 * w2)) (2 ^ 192 * H11) =
+      let regroup : L00 + w1 * 2 ^ 64 + w2 * 2 ^ 128 + H11 * 2 ^ 192 ≡ ((L00 + 2 ^ 64 * w1) + 2 ^ 128 * w2) + 2 ^ 192 * H11 = omega in
+      regroup
+      ∙ add-xor 192 ((L00 + 2 ^ 64 * w1) + 2 ^ 128 * w2) H11 (omega (L00s, w1s, w2s))
+      ∙ ap (λ v. bit_xor v (2 ^ 192 * H11))
+          (add-xor 128 (L00 + 2 ^ 64 * w1) w2 (omega (L00s, w1s)) ∙ ap (λ v. bit_xor v (2 ^ 128 * w2)) (add-xor 64 L00 w1 L00s)) in
+    -- The product, by its halves
+    let y_is : y ≡ y0 + 2 ^ 64 * y1 = omega (y0_is) in
+    let h_is : h ≡ bit_xor h0 (2 ^ 64 * h1) = omega (h0_is) ∙ add-xor 64 h0 h1 h0s in
+    let by_h : (a : ℕ) → carryless_from 64 a h 0 ≡ bit_xor (carryless a h0) (2 ^ 64 * carryless a h1) =
+      λ a. ap (λ v. carryless_from 64 a v 0) h_is ∙ cf-xor-b 64 a h0 (2 ^ 64 * h1) ∙ ap (bit_xor (carryless a h0)) (cf-shift-b 64 64 a h1) in
+    let whole : carryless_from 128 y h 0
+        ≡ bit_xor (bit_xor (bit_xor L00 (2 ^ 64 * H00)) (bit_xor (2 ^ 64 * L01) (2 ^ 128 * H01)))
+            (bit_xor (bit_xor (2 ^ 64 * L10) (2 ^ 128 * H10)) (bit_xor (2 ^ 128 * L11) (2 ^ 192 * H11))) =
+      ap (λ v. carryless_from 128 v h 0) y_is
+      ∙ cf-split 64 64 128 y0 y1 h refl y0s
+      ∙ ap₂ bit_xor (by_h y0) (ap (λ v. 2 ^ 64 * v) (by_h y1))
+      ∙ ap₂ bit_xor (ap₂ bit_xor F00 (ap (λ v. 2 ^ 64 * v) F01 ∙ up 64 L01 H01))
+          (times_power 64 (carryless y1 h0) (2 ^ 64 * carryless y1 h1)
+           ∙ ap₂ bit_xor (ap (λ v. 2 ^ 64 * v) F10 ∙ up 64 L10 H10)
+               (sh2 (carryless y1 h1) ∙ ap (λ v. 2 ^ 128 * v) F11 ∙ up 128 L11 H11)) in
+    let code : wide (karatsuba h y)
+        ≡ L00 + w1 * 2 ^ 64 + bit_xor L11 (rev 64 (bit_xor r2 (bit_xor r0 r1)) / 2) * 2 ^ 128 + H11 * 2 ^ 192 = refl in
+    code ∙ ap (λ t. L00 + w1 * 2 ^ 64 + bit_xor L11 t * 2 ^ 128 + H11 * 2 ^ 192) top
+    ∙ as_xor
+    ∙ ap₂ (λ u v. bit_xor (bit_xor (bit_xor L00 (2 ^ 64 * bit_xor H00 (bit_xor u (bit_xor L00 L11))))
+          (2 ^ 128 * bit_xor L11 (bit_xor v (bit_xor H00 H11)))) (2 ^ 192 * H11)) split.0 split.1
+    ∙ ka L00 H00 L01 H01 L10 H10 L11 H11
+    ∙ sym whole
+
+-- Karatsuba's words are words.
+pub kar-words : (h y : ℕ) → h < 2 ^ 128 → y < 2 ^ 128 →
+    (get_or (karatsuba h y) 0 0 < 2 ^ 64) × (get_or (karatsuba h y) 1 0 < 2 ^ 64) × (get_or (karatsuba h y) 2 0 < 2 ^ 64)
+    × (get_or (karatsuba h y) 3 0 < 2 ^ 64)
+kar-words h y h_small y_small =
+    let h0 = bit_and h 18446744073709551615 in
+    let h1 = h / 2 ^ 64 in
+    let y0 = bit_and y 18446744073709551615 in
+    let y1 = y / 2 ^ 64 in
+    let h0s : h0 < 2 ^ 64 = omega (bit_and-two-pow-sub-one 64 h) in
+    let h1s : h1 < 2 ^ 64 = omega (h_small) in
+    let h2s : bit_xor h0 h1 < 2 ^ 64 = bit_xor-lt-two-pow 64 h0 h1 h0s h1s in
+    let r : (n : ℕ) → rev 64 n < 2 ^ 64 = λ n. rev-small 64 n in
+    let r2 : bit_xor (rev 64 h0) (rev 64 h1) < 2 ^ 64 = bit_xor-lt-two-pow 64 _ _ (r h0) (r h1) in
+    let half : (n : ℕ) → rev 64 n / 2 < 2 ^ 64 = λ n. omega (r n) in
+    let z0 = bmul-small y0 h0 h0s in
+    let z1 = bmul-small y1 h1 h1s in
+    let z2 = bit_xor-lt-two-pow 64 _ _ (bmul-small (bit_xor y0 y1) (bit_xor h0 h1) h2s) (bit_xor-lt-two-pow 64 _ _ z0 z1) in
+    (z0, bit_xor-lt-two-pow 64 _ _ (half _) z2, bit_xor-lt-two-pow 64 _ _ z1 (half _), half _)

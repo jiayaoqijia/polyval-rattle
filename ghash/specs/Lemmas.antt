@@ -1,0 +1,23 @@
+-- Copyright 2026 The polyval-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Laws of GHASH, for the proofs of callers
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.ghash.specs use absorb, step
+from native.List use get_elem?, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Hashing in pieces is hashing the whole: the blocks of A, and then those of B
+pub absorb-append : (K S : ℕ) (A B : List (List ℕ)) → absorb K S (A ++ B) ≡ absorb K (absorb K S A) B
+unfolding absorb
+absorb-append K S [] B = refl
+absorb-append K S (X ∷ A) B = absorb-append K (step K S X) A B
+
+pub absorb-take-next : (K S : ℕ) (L : List (List ℕ)) (i : ℕ) {x : List ℕ} →
+    get_elem? L i ≡ some x → absorb K S (take (i + 1) L) ≡ step K (absorb K S (take i L)) x
+unfolding absorb
+absorb-take-next K S L i {x} found = ap (absorb K S) (take_next L i found) ∙ absorb-append K S (take i L) [ x ]

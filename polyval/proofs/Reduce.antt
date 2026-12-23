@@ -1,0 +1,203 @@
+-- Copyright 2026 The polyval-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The crate's reduction is the Montgomery reduction of RFC 8452: both are linear over exclusive or, and they agree on
+-- each of the 256 bits, which the checker computes.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.polyval.crate.proofs.Checks use all_below, each_below
+from Rattle.polyval.crate.proofs.Field use add-xor, cf-xor-b, kar-is, kar-words
+from Rattle.polyval.crate.proofs.Low use apart
+from Rattle.polyval.specs use P, XINV, carryless_from, dot, montgomery, product, reduce, reduce_bits, wide
+from Rattle.polyval.specs.Software use karatsuba, mont
+from Rattle.polyval.specs.Steps use interchanged
+from native.Bits use
+    bit_and_comm, bit_xor-div-two-pow, bit_xor-lt-two-pow, bit_xor-mod-two-pow, bit_xor-mul-two-pow, bit_xor-zero, bit_xor_self,
+    eq_of_test_bit-eq, test_bit, test_bit-bit_xor, two-pow-mul-bit_and, two-pow-pos, zero-bit_xor
+from native.Bool use eqb
+from native.List use get_or
+from native.Nat use pow-suc
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Exclusive or, in a different order
+
+xor3 : (a b c a' b' c' : ℕ) →
+    bit_xor (bit_xor (bit_xor a a') (bit_xor b b')) (bit_xor c c') ≡ bit_xor (bit_xor (bit_xor a b) c) (bit_xor (bit_xor a' b') c')
+xor3 a b c a' b' c' = eq_of_test_bit-eq _ _ (λ i. simp (test_bit-bit_xor) grind_qf)
+
+xor4 : (a b c d a' b' c' d' : ℕ) →
+    bit_xor (bit_xor (bit_xor (bit_xor a a') (bit_xor b b')) (bit_xor c c')) (bit_xor d d')
+    ≡ bit_xor (bit_xor (bit_xor (bit_xor a b) c) d) (bit_xor (bit_xor (bit_xor a' b') c') d')
+xor4 a b c d a' b' c' d' = eq_of_test_bit-eq _ _ (λ i. simp (test_bit-bit_xor) grind_qf)
+
+-- ---- The reduction of the code, on a number
+
+shl : (k a b : ℕ) → bit_xor a b * 2 ^ k % 2 ^ 64 ≡ bit_xor (a * 2 ^ k % 2 ^ 64) (b * 2 ^ k % 2 ^ 64)
+shl k a b = ap (λ v. v % 2 ^ 64) (bit_xor-mul-two-pow k a b) ∙ bit_xor-mod-two-pow 64 (a * 2 ^ k) (b * 2 ^ k)
+
+abbrev pub fold1 : ℕ → ℕ
+fold1 v = bit_xor (bit_xor (bit_xor v (v / 2)) (v / 4)) (v / 128)
+
+abbrev pub fold2 : ℕ → ℕ
+fold2 v = bit_xor (bit_xor (v * 2 ^ 63 % 2 ^ 64) (v * 2 ^ 62 % 2 ^ 64)) (v * 2 ^ 57 % 2 ^ 64)
+
+fold1-xor : (a b : ℕ) → fold1 (bit_xor a b) ≡ bit_xor (fold1 a) (fold1 b)
+fold1-xor a b =
+    ap₂ (λ x y. bit_xor (bit_xor (bit_xor (bit_xor a b) x) y) (bit_xor a b / 128))
+      (bit_xor-div-two-pow 1 a b) (bit_xor-div-two-pow 2 a b)
+    ∙ ap (bit_xor (bit_xor (bit_xor (bit_xor a b) (bit_xor (a / 2) (b / 2))) (bit_xor (a / 4) (b / 4)))) (bit_xor-div-two-pow 7 a b)
+    ∙ xor4 a (a / 2) (a / 4) (a / 128) b (b / 2) (b / 4) (b / 128)
+
+fold2-xor : (a b : ℕ) → fold2 (bit_xor a b) ≡ bit_xor (fold2 a) (fold2 b)
+fold2-xor a b =
+    ap₂ (λ x y. bit_xor (bit_xor x y) (bit_xor a b * 2 ^ 57 % 2 ^ 64)) (shl 63 a b) (shl 62 a b)
+    ∙ ap (bit_xor (bit_xor (bit_xor (a * 2 ^ 63 % 2 ^ 64) (b * 2 ^ 63 % 2 ^ 64)) (bit_xor (a * 2 ^ 62 % 2 ^ 64) (b * 2 ^ 62 % 2 ^ 64)))) (shl 57 a b)
+    ∙ xor3 (a * 2 ^ 63 % 2 ^ 64) (a * 2 ^ 62 % 2 ^ 64) (a * 2 ^ 57 % 2 ^ 64) (b * 2 ^ 63 % 2 ^ 64) (b * 2 ^ 62 % 2 ^ 64) (b * 2 ^ 57 % 2 ^ 64)
+
+-- Word j of a number
+abbrev pub word : ℕ → ℕ → ℕ
+word j V = V / 2 ^ (64 * j) % 2 ^ 64
+
+word-xor : (j U V : ℕ) → word j (bit_xor U V) ≡ bit_xor (word j U) (word j V)
+word-xor j U V = ap (λ v. v % 2 ^ 64) (bit_xor-div-two-pow (64 * j) U V) ∙ bit_xor-mod-two-pow 64 (U / 2 ^ (64 * j)) (V / 2 ^ (64 * j))
+
+-- The code's reduction, with exclusive or for its last `|`
+abbrev pub mx : ℕ → ℕ
+mx V =
+    let w1 = bit_xor (word 1 V) (fold2 (word 0 V)) in
+    bit_xor (bit_xor (bit_xor (word 2 V) (fold1 (word 0 V))) (fold2 w1)) (bit_xor (word 3 V) (fold1 w1) * 2 ^ 64 % 2 ^ 128)
+
+top : (a b : ℕ) → bit_xor a b * 2 ^ 64 % 2 ^ 128 ≡ bit_xor (a * 2 ^ 64 % 2 ^ 128) (b * 2 ^ 64 % 2 ^ 128)
+top a b = ap (λ v. v % 2 ^ 128) (bit_xor-mul-two-pow 64 a b) ∙ bit_xor-mod-two-pow 128 (a * 2 ^ 64) (b * 2 ^ 64)
+
+pub mx-xor : (U V : ℕ) → mx (bit_xor U V) ≡ bit_xor (mx U) (mx V)
+mx-xor U V =
+    let u0 = word 0 U in
+    let v0 = word 0 V in
+    let w1u = bit_xor (word 1 U) (fold2 u0) in
+    let w1v = bit_xor (word 1 V) (fold2 v0) in
+    let w1 : bit_xor (word 1 (bit_xor U V)) (fold2 (word 0 (bit_xor U V))) ≡ bit_xor w1u w1v =
+      ap₂ (λ x y. bit_xor x (fold2 y)) (word-xor 1 U V) (word-xor 0 U V)
+      ∙ ap (bit_xor (bit_xor (word 1 U) (word 1 V))) (fold2-xor u0 v0)
+      ∙ interchanged (word 1 U) (word 1 V) (fold2 u0) (fold2 v0) in
+    ap₂ (λ x y. bit_xor (bit_xor (bit_xor (word 2 (bit_xor U V)) (fold1 x)) (fold2 y))
+        (bit_xor (word 3 (bit_xor U V)) (fold1 y) * 2 ^ 64 % 2 ^ 128)) (word-xor 0 U V) w1
+    ∙ ap₂ (λ x y. bit_xor (bit_xor (bit_xor x (fold1 (bit_xor u0 v0))) (fold2 (bit_xor w1u w1v)))
+        (bit_xor y (fold1 (bit_xor w1u w1v)) * 2 ^ 64 % 2 ^ 128)) (word-xor 2 U V) (word-xor 3 U V)
+    ∙ ap₂ (λ x y. bit_xor (bit_xor (bit_xor (bit_xor (word 2 U) (word 2 V)) x) y)
+        (bit_xor (bit_xor (word 3 U) (word 3 V)) (fold1 (bit_xor w1u w1v)) * 2 ^ 64 % 2 ^ 128)) (fold1-xor u0 v0) (fold2-xor w1u w1v)
+    ∙ ap (λ z. bit_xor (bit_xor (bit_xor (bit_xor (word 2 U) (word 2 V)) (bit_xor (fold1 u0) (fold1 v0))) (bit_xor (fold2 w1u) (fold2 w1v)))
+        (bit_xor (bit_xor (word 3 U) (word 3 V)) z * 2 ^ 64 % 2 ^ 128)) (fold1-xor w1u w1v)
+    ∙ ap (bit_xor (bit_xor (bit_xor (bit_xor (word 2 U) (word 2 V)) (bit_xor (fold1 u0) (fold1 v0))) (bit_xor (fold2 w1u) (fold2 w1v))))
+        (ap (λ z. z * 2 ^ 64 % 2 ^ 128) (interchanged (word 3 U) (word 3 V) (fold1 w1u) (fold1 w1v))
+         ∙ top (bit_xor (word 3 U) (fold1 w1u)) (bit_xor (word 3 V) (fold1 w1v)))
+    ∙ xor4 (word 2 U) (fold1 u0) (fold2 w1u) (bit_xor (word 3 U) (fold1 w1u) * 2 ^ 64 % 2 ^ 128)
+        (word 2 V) (fold1 v0) (fold2 w1v) (bit_xor (word 3 V) (fold1 w1v) * 2 ^ 64 % 2 ^ 128)
+
+-- The code's reduction of four words is `mx` of their number.
+pub mont-mx : (v0 v1 v2 v3 : ℕ) → v0 < 2 ^ 64 → v1 < 2 ^ 64 → v2 < 2 ^ 64 → v3 < 2 ^ 64 →
+    mont [ v0, v1, v2, v3 ] ≡ mx (v0 + v1 * 2 ^ 64 + v2 * 2 ^ 128 + v3 * 2 ^ 192)
+mont-mx v0 v1 v2 v3 s0 s1 s2 s3 =
+    let V = v0 + v1 * 2 ^ 64 + v2 * 2 ^ 128 + v3 * 2 ^ 192 in
+    let e0 : word 0 V ≡ v0 = omega in
+    let e1 : word 1 V ≡ v1 = omega in
+    let e2 : word 2 V ≡ v2 = omega in
+    let e3 : word 3 V ≡ v3 = omega in
+    let w1 = bit_xor v1 (fold2 v0) in
+    let w1s : w1 < 2 ^ 64 = bit_xor-lt-two-pow 64 _ _ s1 (bit_xor-lt-two-pow 64 _ _ (bit_xor-lt-two-pow 64 _ _ omega omega) omega) in
+    let f1 : (v : ℕ) → v < 2 ^ 64 → fold1 v < 2 ^ 64 = λ v s.
+      bit_xor-lt-two-pow 64 _ _ (bit_xor-lt-two-pow 64 _ _ (bit_xor-lt-two-pow 64 _ _ s (omega s)) (omega s)) (omega s) in
+    let f2 : (v : ℕ) → fold2 v < 2 ^ 64 = λ v.
+      bit_xor-lt-two-pow 64 _ _ (bit_xor-lt-two-pow 64 _ _ omega omega) omega in
+    let u2 = bit_xor (bit_xor v2 (fold1 v0)) (fold2 w1) in
+    let u2s : u2 < 2 ^ 64 = bit_xor-lt-two-pow 64 _ _ (bit_xor-lt-two-pow 64 _ _ s2 (f1 v0 s0)) (f2 w1) in
+    let hi = bit_xor v3 (fold1 w1) * 2 ^ 64 % 2 ^ 128 in
+    let hi_is : hi ≡ 2 ^ 64 * (bit_xor v3 (fold1 w1) % 2 ^ 64) = omega in
+    let none : bit_and u2 hi ≡ 0 = ap (bit_and u2) hi_is ∙ bit_and_comm u2 _ ∙ two-pow-mul-bit_and 64 (bit_xor v3 (fold1 w1) % 2 ^ 64) u2 u2s in
+    apart u2 hi none
+    ∙ sym (ap₂ (λ a b. bit_xor (bit_xor (bit_xor (word 2 V) (fold1 a)) (fold2 (bit_xor b (fold2 a))))
+        (bit_xor (word 3 V) (fold1 (bit_xor b (fold2 a))) * 2 ^ 64 % 2 ^ 128)) e0 e1
+      ∙ ap₂ (λ c d. bit_xor (bit_xor (bit_xor c (fold1 v0)) (fold2 w1)) (bit_xor d (fold1 w1) * 2 ^ 64 % 2 ^ 128)) e2 e3)
+
+-- ---- RFC 8452's reduction is linear
+
+step-xor : (p q S : ℕ) (k : ℕ) (x y : Bool) → test_bit p k ≡ x → test_bit q k ≡ y →
+    cond (test_bit (bit_xor p q) k) (bit_xor (bit_xor p q) S) (bit_xor p q)
+    ≡ bit_xor (cond (test_bit p k) (bit_xor p S) p) (cond (test_bit q k) (bit_xor q S) q)
+unfolding test_bit
+step-xor p q S k true true ep eq =
+    let bit : test_bit (bit_xor p q) k ≡ false = test_bit-bit_xor p q k ∙ grind_qf only (ep, eq) in
+    rw (bit, ep, eq) (eq_of_test_bit-eq _ _ (λ i. simp (test_bit-bit_xor) grind_qf))
+step-xor p q S k true false ep eq =
+    let bit : test_bit (bit_xor p q) k ≡ true = test_bit-bit_xor p q k ∙ grind_qf only (ep, eq) in
+    rw (bit, ep, eq) (eq_of_test_bit-eq _ _ (λ i. simp (test_bit-bit_xor) grind_qf))
+step-xor p q S k false true ep eq =
+    let bit : test_bit (bit_xor p q) k ≡ true = test_bit-bit_xor p q k ∙ grind_qf only (ep, eq) in
+    rw (bit, ep, eq) (eq_of_test_bit-eq _ _ (λ i. simp (test_bit-bit_xor) grind_qf))
+step-xor p q S k false false ep eq =
+    let bit : test_bit (bit_xor p q) k ≡ false = test_bit-bit_xor p q k ∙ grind_qf only (ep, eq) in
+    rw (bit, ep, eq) refl
+
+pub reduce_bits-xor : (n p q : ℕ) → reduce_bits (bit_xor p q) n ≡ bit_xor (reduce_bits p n) (reduce_bits q n)
+unfolding reduce_bits
+reduce_bits-xor zero p q = refl
+reduce_bits-xor (suc n) p q =
+    let k = 128 + n in
+    let S = P * 2 ^ n in
+    ap (λ v. reduce_bits v n) (step-xor p q S k (test_bit p k) (test_bit q k) refl refl)
+    ∙ reduce_bits-xor n (cond (test_bit p k) (bit_xor p S) p) (cond (test_bit q k) (bit_xor q S) q)
+
+pub montgomery-xor : (U V : ℕ) → montgomery (bit_xor U V) ≡ bit_xor (montgomery U) (montgomery V)
+montgomery-xor U V =
+    ap (λ v. reduce_bits v 256) (cf-xor-b 128 XINV U V)
+    ∙ reduce_bits-xor 256 (carryless_from 128 XINV U 0) (carryless_from 128 XINV V 0)
+
+-- ---- Two linear functions that agree on each bit agree below 2^n
+
+pub on_bits : (F G : ℕ → ℕ) → ((U V : ℕ) → F (bit_xor U V) ≡ bit_xor (F U) (F V)) →
+    ((U V : ℕ) → G (bit_xor U V) ≡ bit_xor (G U) (G V)) →
+    (n : ℕ) → ((i : ℕ) → i < n → F (2 ^ i) ≡ G (2 ^ i)) → (v : ℕ) → v < 2 ^ n → F v ≡ G v
+on_bits F G f g zero bits v small =
+    let none : v ≡ 0 = omega small in
+    let F0 : F 0 ≡ 0 = ap F (sym (bit_xor_self 0)) ∙ f 0 0 ∙ bit_xor_self (F 0) in
+    let G0 : G 0 ≡ 0 = ap G (sym (bit_xor_self 0)) ∙ g 0 0 ∙ bit_xor_self (G 0) in
+    ap F none ∙ F0 ∙ sym G0 ∙ ap G (sym none)
+on_bits F G f g (suc n) bits v small =
+    let up : 2 ^ suc n ≡ 2 ^ n * 2 = pow-suc 2 n in
+    let lowv = v - 2 ^ n in
+    let below = on_bits F G f g n (λ i b. bits i (omega b)) in
+    let case : (v < 2 ^ n) ⊎ (2 ^ n ≤ v) = omega in
+    elim case [
+    | inl inside ↦ below v inside
+    | inr high ↦
+        let is : v ≡ bit_xor lowv (2 ^ n) =
+          let small' : v < 2 ^ n * 2 = rw up at small in
+          let sum : v ≡ lowv + 2 ^ n * 1 = omega (small', high) in
+          let low_small : lowv < 2 ^ n = omega (small', high) in
+          sum ∙ add-xor n lowv 1 low_small ∙ ap (bit_xor lowv) omega in
+        let small'' : v < 2 ^ n * 2 = rw up at small in
+        let low_small : lowv < 2 ^ n = omega (small'', high) in
+        ap F is ∙ f lowv (2 ^ n) ∙ ap₂ bit_xor (below lowv low_small) (bits n omega) ∙ sym (g lowv (2 ^ n)) ∙ ap G (sym is) ]
+
+-- ---- The 256 bits, by computation
+
+pub bits-agree : all_below 256 (λ i. mx (2 ^ i)) (λ i. montgomery (2 ^ i)) ≡ true
+unfolding all_below reduce_bits test_bit
+bits-agree = refl
+
+pub mont-is : (V : ℕ) → V < 2 ^ 256 → mx V ≡ montgomery V
+mont-is = on_bits mx montgomery mx-xor montgomery-xor 256 (λ i below. each_below 256 _ _ bits-agree i below)
+
+-- ---- The crate's product is dot
+
+pub product-is : (a b : ℕ) → a < 2 ^ 128 → b < 2 ^ 128 → product a b ≡ dot a b
+product-is a b a_small b_small =
+    let k = karatsuba a b in
+    let ws = kar-words a b a_small b_small in
+    let words : product a b ≡ mx (wide k) = mont-mx (get_or k 0 0) (get_or k 1 0) (get_or k 2 0) (get_or k 3 0) ws.0 ws.1 ws.2 ws.3 in
+    let whole = kar-is a b a_small b_small in
+    let bound : carryless_from 128 b a 0 < 2 ^ 256 = omega (ws.0, ws.1, ws.2, ws.3, whole) in
+    words ∙ ap mx whole ∙ mont-is (carryless_from 128 b a 0) bound

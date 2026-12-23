@@ -1,0 +1,273 @@
+// Copyright 2026 The polyval-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! POLYVAL, the universal hash of AES-GCM-SIV (RFC 8452), as the Rust crate `polyval` 0.7.3 computes it in software:
+//! a carry-less multiplication by integer products with holes, Karatsuba's three products, and a Montgomery reduction.
+//! Nothing here branches on, or looks up a table with, the key or the data.
+//!
+//! A contract sees a block as the number whose bytes it lists, the least significant first. Bit i of that number is
+//! the coefficient of x^i, as in RFC 8452.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::slice::copy_chunk_at;
+use std::marker::Model;
+
+ghost { from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian };
+ghost { from native.List use length };
+ghost { use Rattle.polyval.specs.Software as soft };
+
+/// The size of a block, in bytes
+pub const BLOCK_SIZE: usize = 16;
+
+/// The size of a key, in bytes
+pub const KEY_SIZE: usize = 16;
+
+const M0: u64 = 0x1111_1111_1111_1111;
+const M1: u64 = 0x2222_2222_2222_2222;
+const M2: u64 = 0x4444_4444_4444_4444;
+const M3: u64 = 0x8888_8888_8888_8888;
+const LOW: u128 = 0xFFFF_FFFF_FFFF_FFFF;
+
+/// The low 64 bits of the carry-less product of x and y. Each of the four parts of x and of y keeps every fourth bit,
+/// so that in an integer product the count of each bit of the result stays below 16, and only its lowest bit, its
+/// parity, is kept by the masks: BearSSL's `bmul64`.
+fn bmul64(x: u64, y: u64) -> u64
+    ensures { result ≡ soft.bmul x y }
+{
+    let x0 = x & M0;
+    let x1 = x & M1;
+    let x2 = x & M2;
+    let x3 = x & M3;
+    let y0 = y & M0;
+    let y1 = y & M1;
+    let y2 = y & M2;
+    let y3 = y & M3;
+    let z0 = x0.wrapping_mul(y0) ^ x1.wrapping_mul(y3) ^ x2.wrapping_mul(y2) ^ x3.wrapping_mul(y1);
+    let z1 = x0.wrapping_mul(y1) ^ x1.wrapping_mul(y0) ^ x2.wrapping_mul(y3) ^ x3.wrapping_mul(y2);
+    let z2 = x0.wrapping_mul(y2) ^ x1.wrapping_mul(y1) ^ x2.wrapping_mul(y0) ^ x3.wrapping_mul(y3);
+    let z3 = x0.wrapping_mul(y3) ^ x1.wrapping_mul(y2) ^ x2.wrapping_mul(y1) ^ x3.wrapping_mul(y0);
+    (z0 & M0) | (z1 & M1) | (z2 & M2) | (z3 & M3)
+}
+
+/// The whole carry-less product of h and y, as four words, the least significant first. Karatsuba's method takes three
+/// products of 64 bits for it, and the high half of each comes from the product of the reversed words.
+fn karatsuba(h: u128, y: u128) -> [u64; 4]
+    ensures { result ≡ soft.karatsuba h y }
+{
+    let h0 = (h & LOW) as u64;
+    let h1 = (h >> 64) as u64;
+    let h0r = h0.reverse_bits();
+    let h1r = h1.reverse_bits();
+    let h2 = h0 ^ h1;
+    let h2r = h0r ^ h1r;
+
+    let y0 = (y & LOW) as u64;
+    let y1 = (y >> 64) as u64;
+    let y0r = y0.reverse_bits();
+    let y1r = y1.reverse_bits();
+    let y2 = y0 ^ y1;
+    let y2r = y0r ^ y1r;
+
+    let z0 = bmul64(y0, h0);
+    let z1 = bmul64(y1, h1);
+    let mut z2 = bmul64(y2, h2);
+    let mut z0h = bmul64(y0r, h0r);
+    let mut z1h = bmul64(y1r, h1r);
+    let mut z2h = bmul64(y2r, h2r);
+
+    z2 ^= z0 ^ z1;
+    z2h ^= z0h ^ z1h;
+    z0h = z0h.reverse_bits() >> 1;
+    z1h = z1h.reverse_bits() >> 1;
+    z2h = z2h.reverse_bits() >> 1;
+
+    [z0, z0h ^ z2, z1 ^ z2h, z1h]
+}
+
+/// The product, which has 255 bits, times x^-128 modulo the polynomial of POLYVAL: two folds of the low word.
+fn mont_reduce(v: [u64; 4]) -> u128
+    ensures { result ≡ soft.mont v }
+{
+    let v0 = v[0];
+    let mut v1 = v[1];
+    let mut v2 = v[2];
+    let mut v3 = v[3];
+    v2 ^= v0 ^ (v0 >> 1) ^ (v0 >> 2) ^ (v0 >> 7);
+    v1 ^= (v0 << 63) ^ (v0 << 62) ^ (v0 << 57);
+    v3 ^= v1 ^ (v1 >> 1) ^ (v1 >> 2) ^ (v1 >> 7);
+    v2 ^= (v1 << 63) ^ (v1 << 62) ^ (v1 << 57);
+    (v2 as u128) | ((v3 as u128) << 64)
+}
+
+/// An element of the field of POLYVAL, GF(2^128) modulo x^128 + x^127 + x^126 + x^121 + 1. It holds the number of
+/// its 16 bytes, read with the least significant byte first.
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+pub struct FieldElement(u128);
+
+impl Model for FieldElement {
+    ghost Value = { ℕ };
+    ghost FieldElement = { λ n. n };
+}
+
+impl FieldElement {
+    /// The element of 16 bytes
+    pub fn from_bytes(bytes: [u8; 16]) -> FieldElement
+        ensures { result ≡ of_little_endian bytes }
+    {
+        FieldElement(u128::from_le_bytes(bytes))
+    }
+
+    /// The 16 bytes of the element
+    pub fn to_bytes(self) -> [u8; 16]
+        ensures { result ≡ little_endian 16 self }
+    {
+        self.0.to_le_bytes()
+    }
+
+    /// The element of a number
+    pub fn from_u128(x: u128) -> FieldElement
+        ensures { result ≡ x }
+    {
+        FieldElement(x)
+    }
+
+    /// The number of the element
+    pub fn to_u128(self) -> u128
+        ensures { result ≡ self }
+    {
+        self.0
+    }
+
+    /// The element with its bytes in the reverse order. GHASH is POLYVAL with reversed bytes.
+    pub fn reverse(self) -> FieldElement
+        ensures { result ≡ specs.byte_reversed self }
+    {
+        FieldElement(self.0.swap_bytes())
+    }
+
+    /// The sum, which is the exclusive or
+    pub fn add(self, rhs: FieldElement) -> FieldElement
+        ensures { result ≡ bit_xor self rhs }
+    {
+        FieldElement(self.0 ^ rhs.0)
+    }
+
+    /// The product of RFC 8452, self × rhs × x^-128, as the crate computes it
+    pub fn mul(self, rhs: FieldElement) -> FieldElement
+        ensures { result ≡ specs.dot self rhs }
+    {
+        FieldElement(mont_reduce(karatsuba(self.0, rhs.0)))
+    }
+
+    /// The element times x: mulX_POLYVAL of RFC 8452, appendix A
+    pub fn mulx(self) -> FieldElement
+        ensures { result ≡ specs.mulx self }
+        ensures small { result < 2 ^ 128 }
+    {
+        let v = self.0;
+        let v_hi = v >> 127;
+        let w = v << 1;
+        FieldElement(w ^ v_hi ^ (v_hi << 127) ^ (v_hi << 126) ^ (v_hi << 121))
+    }
+}
+
+/// POLYVAL with a key: the key H and the sum so far
+#[derive(Clone, Drop)]
+pub struct Polyval {
+    h: u128,
+    y: u128,
+}
+
+impl Model for Polyval {
+    ghost Value = { specs.State };
+    ghost Polyval = { λ h y. specs.state h y };
+}
+
+/// That a tag was not the one expected
+#[derive(Clone, Copy, PartialEq, Eq, Drop, Debug)]
+pub struct Error;
+
+impl Polyval {
+    /// POLYVAL with the key `h`, and nothing hashed yet
+    pub fn new(h: &[u8; 16]) -> Polyval
+        ensures { result ≡ specs.state (of_little_endian h.now) 0 }
+    {
+        Polyval { h: u128::from_le_bytes(*h), y: 0 }
+    }
+
+    /// Hashes one block: the sum becomes (sum + block) × H × x^-128
+    pub fn proc_block(&mut self, block: &[u8; 16])
+        ensures { self.new ≡ specs.state self.old.key (specs.step specs.dot self.old.key self.old.sum block.now) }
+    {
+        self.y = mont_reduce(karatsuba(self.y ^ u128::from_le_bytes(*block), self.h));
+    }
+
+    /// Hashes the blocks, one after the other
+    pub fn update(&mut self, blocks: &[[u8; 16]])
+        ensures { self.new ≡ specs.state self.old.key (specs.absorb specs.dot self.old.key self.old.sum blocks.now) }
+    {
+        let mut i = 0;
+        while i < blocks.len() {
+            self.proc_block(&blocks[i]);
+            i += 1;
+        }
+    }
+
+    /// Hashes the bytes, with zeros after them up to a whole number of blocks
+    pub fn update_padded(&mut self, data: &[u8])
+        ensures { self.new ≡ specs.state self.old.key (specs.absorb specs.dot self.old.key self.old.sum (specs.padded data.now)) }
+    {
+        let full = data.len() / 16;
+        let mut i = 0;
+        while i < full {
+            self.proc_block(&copy_chunk_at::<u8, 16>(data, 16 * i));
+            i += 1;
+        }
+        let rest = data.len() % 16;
+        if rest != 0 {
+            let mut last = [0u8; 16];
+            last.split_at_mut(rest).0.copy_from_slice(data.split_at(16 * full).1);
+            self.proc_block(&last);
+        }
+    }
+
+    /// The tag: the sum, as 16 bytes
+    pub fn finalize(self) -> [u8; 16]
+        ensures { result ≡ little_endian 16 self.sum }
+    {
+        self.y.to_le_bytes()
+    }
+
+    /// The tag, and a sum of zero again
+    pub fn finalize_reset(&mut self) -> [u8; 16]
+        ensures { result ≡ little_endian 16 self.old.sum }
+        ensures { self.new ≡ specs.state self.old.key 0 }
+    {
+        let tag = self.y.to_le_bytes();
+        self.y = 0;
+        tag
+    }
+
+    /// Forgets what was hashed, and keeps the key
+    pub fn reset(&mut self)
+        ensures { self.new ≡ specs.state self.old.key 0 }
+    {
+        self.y = 0;
+    }
+
+    /// Whether the tag is `expected`. It reads all of both, wherever they differ.
+    pub fn verify(self, expected: &[u8; 16]) -> Result<(), Error>
+        ensures { (result ≡ Ok tt) ↔ (little_endian 16 self.sum ≡ expected.now) }
+    {
+        let tag = self.y.to_le_bytes();
+        let mut differ: u8 = 0;
+        let mut i: usize = 0;
+        while i < 16 {
+            differ |= tag[i] ^ expected[i];
+            i += 1;
+        }
+        if differ == 0 { Ok(()) } else { Err(Error) }
+    }
+}

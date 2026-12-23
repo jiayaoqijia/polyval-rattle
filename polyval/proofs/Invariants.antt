@@ -1,0 +1,35 @@
+-- Copyright 2026 The polyval-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌%◌, ◌≤◌
+from Rattle.polyval.crate.given use impl-Polyval-update-given, impl-Polyval-update_padded-given, impl-Polyval-verify-given
+from Rattle.polyval.specs use absorb, blocks_upto, dot, state
+from RattleGenerated.Prelude use length, take, ◌↔◌
+from native.List use get_elem?
+from std.Path use ◌≡◌
+
+abbrev pub impl-Polyval-update {𝓁} : impl-Polyval-update-given {𝓁, _}
+impl-Polyval-update = record {
+  loop-i = λ now. (now.i ≤ length now.blocks.now)
+    × (now.self.old ≡ state now.args.self.old.key
+        (absorb dot now.args.self.old.key now.args.self.old.sum (take now.i now.blocks.now)));
+  loop-i-measure = λ now. length now.blocks - now.i;
+}
+
+abbrev pub impl-Polyval-update_padded {𝓁} : impl-Polyval-update_padded-given {𝓁, _}
+impl-Polyval-update_padded = record {
+  loop-i = λ now. (now.i ≤ now.full) × (now.full ≡ length now.data.now / 16)
+    × (now.self.old ≡ state now.args.self.old.key
+        (absorb dot now.args.self.old.key now.args.self.old.sum (blocks_upto now.i now.data.now)));
+  loop-i-measure = λ now. now.full - now.i;
+}
+
+abbrev pub impl-Polyval-verify {𝓁} : impl-Polyval-verify-given {𝓁, _}
+impl-Polyval-verify = record {
+  loop-i = λ now. (now.i ≤ 16)
+    × ((now.differ ≡ 0) ↔ ((j : ℕ) → j < now.i → get_elem? now.tag j ≡ get_elem? now.expected.now j));
+  loop-i-measure = λ now. 16 - now.i;
+}

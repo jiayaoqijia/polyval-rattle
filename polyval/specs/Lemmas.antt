@@ -1,0 +1,82 @@
+-- Copyright 2026 The polyval-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Laws of POLYVAL, for the proofs of callers
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌^◌
+from Prim.Native.Nat use bit_or, bit_xor, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.polyval.specs use XINV, absorb, blocks_upto, carryless_from, clmul, reduce, reduce_bits, step
+from native.Bits use eq_of_test_bit-eq, test_bit, test_bit-bit_or, zero-test_bit
+from native.List use drop, drop-drop, get_elem?, length, length-eq-zero_iff, length-take, take
+from std.Bool use false, true, ◌||◌
+from std.Option use Option, some
+from std.Path use ap, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from native.Nat use div-lt_iff_lt-mul, pow-suc
+from Prim.Native.Nat use ◌%◌, ◌/◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- Hashing in pieces is hashing the whole: the blocks of A, and then those of B
+pub absorb-append : (times : ℕ → ℕ → ℕ) (H S : ℕ) (A B : List (List ℕ)) →
+    absorb times H S (A ++ B) ≡ absorb times H (absorb times H S A) B
+unfolding absorb
+absorb-append times H S [] B = refl
+absorb-append times H S (X ∷ A) B = absorb-append times H (step times H S X) A B
+
+-- XINV is x^-128: times x^128 it is 1, modulo P
+pub xinv-inverse : reduce (clmul (2 ^ 128) XINV) ≡ 1
+unfolding reduce clmul reduce_bits test_bit
+xinv-inverse = refl
+
+-- ---- For the proofs of the crate
+
+pub absorb-take-next : (t : ℕ → ℕ → ℕ) (H S : ℕ) (L : List (List ℕ)) (i : ℕ) {x : List ℕ} →
+    get_elem? L i ≡ some x → absorb t H S (take (i + 1) L) ≡ step t H (absorb t H S (take i L)) x
+unfolding absorb
+absorb-take-next t H S L i {x} found =
+    ap (absorb t H S) (take_next L i found) ∙ absorb-append t H S (take i L) [ x ]
+
+pub blocks-next : (n : ℕ) (X : List ℕ) → blocks_upto (suc n) X ≡ blocks_upto n X ++ [ take 16 (drop (16 * n) X) ]
+unfolding blocks_upto
+blocks-next zero X = refl
+blocks-next (suc n) X =
+    let inner = blocks-next n (drop 16 X) in
+    let shift : drop (16 * n) (drop 16 X) ≡ drop (16 * suc n) X = drop-drop (16 * n) 16 X ∙ ap (λ k. drop k X) omega in
+    ap (λ r. take 16 X ∷ r) (inner ∙ ap (λ d. blocks_upto n (drop 16 X) ++ [ take 16 d ]) shift)
+
+pub take-zero : {A : Type 0} (L : List A) → take 0 L ≡ []
+take-zero L = (length-eq-zero_iff (take 0 L)).0 (length-take 0 L ∙ omega)
+
+pub or-zero : (a b : ℕ) → bit_or a b ≡ 0 → (a ≡ 0) × (b ≡ 0)
+or-zero a b z =
+    let bits : (i : ℕ) → (test_bit a i || test_bit b i) ≡ false =
+      λ i. sym (test_bit-bit_or a b i) ∙ ap (λ n. test_bit n i) z ∙ zero-test_bit i in
+    (eq_of_test_bit-eq a 0 (λ i. grind (bits i, zero-test_bit i)),
+     eq_of_test_bit-eq b 0 (λ i. grind (bits i, zero-test_bit i)))
+
+pub list-ext : (a b : List ℕ) → length a ≡ length b → ((j : ℕ) → j < length a → get_elem? a j ≡ get_elem? b j) → a ≡ b
+list-ext [] [] _ _ = refl
+list-ext [] (y ∷ b) l _ = absurd (omega l)
+list-ext (x ∷ a) [] l _ = absurd (omega l)
+list-ext (x ∷ a) (y ∷ b) l e =
+    let head : x ≡ y = cc (e 0 omega) in
+    let tail : a ≡ b = list-ext a b omega (λ j lt. e (suc j) omega) in
+    rw (head, tail) refl
+
+-- Bytes and back
+pub le-again : (count n : ℕ) → n < 256 ^ count → of_little_endian (little_endian count n) ≡ n
+le-again zero n small = omega
+le-again (suc count) n small =
+    let less : n / 256 < 256 ^ count = (div-lt_iff_lt-mul omega).1 (rw (← pow-suc 256 count) small) in
+    let inner = le-again count (n / 256) less in
+    rw inner omega
+
+-- Two products that agree give the same sum
+pub absorb-same : (t u : ℕ → ℕ → ℕ) → ((a b : ℕ) → t a b ≡ u a b) → (H S : ℕ) (L : List (List ℕ)) →
+    absorb t H S L ≡ absorb u H S L
+unfolding absorb
+absorb-same t u e H S [] = refl
+absorb-same t u e H S (X ∷ L) =
+    absorb-same t u e H (step t H S X) L ∙ ap (λ s. absorb u H s L) (e (bit_xor S (of_little_endian X)) H)

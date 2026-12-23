@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="polyval-rattle: a block of bits folding into a tag, and a check mark, between brackets">
+  <rect width="128" height="128" rx="28" fill="#16213a"/>
+  <g fill="none" stroke="#4f6fa8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 34 H16 V94 H26"/>
+    <path d="M102 34 H112 V94 H102"/>
+  </g>
+  <g fill="#7fa7ff">
+    <rect x="32" y="38" width="10" height="10" rx="2"/>
+    <rect x="46" y="38" width="10" height="10" rx="2" fill="#4f6fa8"/>
+    <rect x="60" y="38" width="10" height="10" rx="2"/>
+    <rect x="74" y="38" width="10" height="10" rx="2"/>
+    <rect x="32" y="52" width="10" height="10" rx="2" fill="#4f6fa8"/>
+    <rect x="46" y="52" width="10" height="10" rx="2"/>
+    <rect x="60" y="52" width="10" height="10" rx="2" fill="#4f6fa8"/>
+    <rect x="74" y="52" width="10" height="10" rx="2"/>
+  </g>
+  <path d="M34 70 Q58 92 82 70" fill="none" stroke="#7fa7ff" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="58" cy="84" r="6" fill="#7fa7ff"/>
+  <path d="M74 76 L84 86 L100 64" fill="none" stroke="#5fe3a1" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

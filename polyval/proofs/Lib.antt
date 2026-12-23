@@ -1,0 +1,157 @@
+-- Copyright 2026 The polyval-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Bits
+pub mod Checks
+pub mod Digits
+pub mod Field
+pub mod Low
+pub mod Product
+pub mod Reduce
+pub mod Reversed
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Prim.Native.Nat use bit_xor, suc, ℕ, ◌^◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.polyval.crate.needs use
+    impl-FieldElement-mul-returns-goal, impl-FieldElement-mulx-returns-goal, impl-Polyval-proc_block-returns-goal,
+    karatsuba-returns-goal,
+    impl-Polyval-update-loop-i-init-goal, impl-Polyval-update-loop-i-preserved-goal, impl-Polyval-update-returns-goal,
+    impl-Polyval-update_padded-loop-i-init-goal, impl-Polyval-update_padded-loop-i-preserved-goal,
+    impl-Polyval-update_padded-returns-goal, impl-Polyval-verify-loop-i-preserved-goal, impl-Polyval-verify-returns-goal
+from Rattle.polyval.specs.Lemmas use absorb-take-next, blocks-next, list-ext, or-zero, take-zero
+from Rattle.polyval.specs use absorb, blocks_upto, dot, state
+from Rattle.polyval.specs.Lemmas use absorb-append
+from native.List use drop-replicate, get_elem?, length, take-length
+from native.Bits use bit_xor-eq-zero_iff, bit_xor-lt-two-pow, bit_xor_self
+from Rattle.polyval.crate.proofs.Reduce use product-is
+from RattleGenerated.Prelude use Some
+from native.Bool use eqb
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use append-nil
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.polyval.crate.proofs.Bits use mulx-is, rev-of
+
+pub ruleset default_tactic = (auto)
+
+-- The crate's product is dot, for elements below 2^128
+pub impl-FieldElement-mul-returns {𝓁} : impl-FieldElement-mul-returns-goal {𝓁}
+impl-FieldElement-mul-returns known =
+    let e = product-is known.fields_of-self.field-0 known.fields_of-rhs.field-0 known.ranges-fields_of-self.self-field-0
+      known.ranges-fields_of-rhs.rhs-field-0 in
+    grind_qf only (e, known.mont_reduce.ensures.value, known.karatsuba.ensures.value, known.fields_of-self.is, known.fields_of-rhs.is)
+
+pub impl-Polyval-proc_block-returns {𝓁} : impl-Polyval-proc_block-returns-goal {𝓁}
+impl-Polyval-proc_block-returns known =
+    let x = known.from_le_bytes.result in
+    let y = known.fields_of-self.y in
+    let h = known.fields_of-self.h in
+    let e = product-is (bit_xor y x) h (bit_xor-lt-two-pow 128 y x known.ranges-fields_of-self.self-y known.from_le_bytes.range)
+      known.ranges-fields_of-self.self-h in
+    grind_qf only (e, known.mont_reduce-y.ensures.value, known.karatsuba.ensures.value, known.fields_of-self.is, known.end-self,
+      known.from_le_bytes.ensures.value.0)
+
+pub karatsuba-returns {𝓁} : karatsuba-returns-goal {𝓁}
+karatsuba-returns known =
+    let a0 = rev-of _ _ known.reverse_bits-h0r.range known.reverse_bits-h0r.ensures.value in
+    let a1 = rev-of _ _ known.reverse_bits-h1r.range known.reverse_bits-h1r.ensures.value in
+    let a2 = rev-of _ _ known.reverse_bits-y0r.range known.reverse_bits-y0r.ensures.value in
+    let a3 = rev-of _ _ known.reverse_bits-y1r.range known.reverse_bits-y1r.ensures.value in
+    let a4 = rev-of _ _ known.reverse_bits.range known.reverse_bits.ensures.value in
+    let a5 = rev-of _ _ known.reverse_bits-2.range known.reverse_bits-2.ensures.value in
+    let a6 = rev-of _ _ known.reverse_bits-3.range known.reverse_bits-3.ensures.value in
+    grind_qf (a0, a1, a2, a3, a4, a5, a6)
+
+pub impl-FieldElement-mulx-returns {𝓁} : impl-FieldElement-mulx-returns-goal {𝓁}
+impl-FieldElement-mulx-returns known =
+    rw (known.w.is, known.v_hi.is, known.fields_of-self.is)
+      (mulx-is known.fields_of-self.field-0 known.ranges-fields_of-self.self-field-0)
+
+pub impl-Polyval-update-loop-i-init {𝓁} : impl-Polyval-update-loop-i-init-goal {𝓁}
+unfolding absorb
+impl-Polyval-update-loop-i-init known =
+    (omega, ap (λ l. state known.args.self.old.key (absorb dot known.args.self.old.key known.args.self.old.sum l))
+      (sym (take-zero known.args.blocks.now)))
+
+pub impl-Polyval-update-loop-i-preserved {𝓁} : impl-Polyval-update-loop-i-preserved-goal {𝓁}
+impl-Polyval-update-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let p = rw inv.1 at known.proc_block.ensures.value in
+    (omega (inv.0, known.loop-i-test.is, known.len.ensures.value, known.i.is),
+     rw (known.i.is, absorb-take-next dot _ _ _ _ known.element-blocks.is) p)
+
+pub impl-Polyval-update-returns {𝓁} : impl-Polyval-update-returns-goal {𝓁}
+impl-Polyval-update-returns known =
+    let inv = known.loop-i.invariant in
+    let whole : known.loop-i.i ≡ length known.args.blocks.now =
+      omega (inv.0, known.loop-i-test.is, known.len.ensures.value) in
+    rw (known.end-self, inv.1, whole, take-length known.args.blocks.now) refl
+
+pub impl-Polyval-update_padded-loop-i-init {𝓁} : impl-Polyval-update_padded-loop-i-init-goal {𝓁}
+unfolding blocks_upto absorb
+impl-Polyval-update_padded-loop-i-init known = (omega, omega (known.full.is, known.len.ensures.value), refl)
+
+pub impl-Polyval-update_padded-loop-i-preserved {𝓁} : impl-Polyval-update_padded-loop-i-preserved-goal {𝓁}
+unfolding absorb
+impl-Polyval-update_padded-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let p = rw (inv.2, known.copy_chunk_at.ensures.value) at known.proc_block.ensures.value in
+    let next : known.loop-i.i + 1 ≡ suc known.loop-i.i = omega in
+    (omega (inv.0, known.loop-i-test.is, known.i.is), inv.1,
+     rw (known.i.is, next, blocks-next known.loop-i.i known.args.data.now, absorb-append dot _ _ _ _) p)
+
+pub impl-Polyval-update_padded-returns {𝓁} : impl-Polyval-update_padded-returns-goal {𝓁}
+unfolding absorb
+impl-Polyval-update_padded-returns known =
+    let inv = known.loop-i.invariant in
+    let whole : known.loop-i.i ≡ length known.args.data.now / 16 = omega (inv.0, inv.1, known.loop-i-test.is) in
+    let base = rw whole at inv.2 in
+    elim known.if-rest-ne0.branch [
+      inl way ↦
+        let rest : known.rest.result ≡ length known.args.data.now % 16 = omega (known.rest.is, known.len-2.ensures.value) in
+        let last = rw (way.end-value.0, way.copy_from_slice.ensures.value, way.split_at.ensures.rest, way.end-value.1.0,
+            way.split_at_mut.ensures.rest, drop-replicate) at way.split_at_mut.ensures.writes_back in
+        let proc = rw (base, last, known.full.is, known.len.ensures.value, rest) at way.proc_block-then-rest-ne0.ensures.value in
+        let ne : eqb (length known.args.data.now % 16) 0 ≡ false = grind (way.if-rest-ne0.is, rest) in
+        rw (absorb-append dot _ _ _ _, ne) proc
+    | inr way ↦
+        let none : length known.args.data.now % 16 ≡ 0 = omega (way.if-rest-ne0.is, known.rest.is, known.len-2.ensures.value) in
+        rw (way.end-self, base, none, append-nil) refl
+    ]
+
+pub impl-Polyval-verify-loop-i-preserved {𝓁} : impl-Polyval-verify-loop-i-preserved-goal {𝓁}
+impl-Polyval-verify-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let tagi = known.element-tag.is in
+    let expi = known.element-expected.is in
+    (omega (inv.0, known.loop-i-test.is, known.i.is),
+     (λ z.
+        let parts = or-zero _ _ (sym known.differ.is ∙ z) in
+        let before = inv.1.0 parts.0 in
+        let same : known.element-tag.value ≡ known.element-expected.value = (bit_xor-eq-zero_iff _ _).0 parts.1 in
+        λ j lt.
+          let c : (j < known.loop-i.i) ⊎ (j ≡ known.loop-i.i) = omega (known.i.is) in
+          elim c [ inl l ↦ before j l | inr e ↦ rw e (tagi ∙ ap Some same ∙ sym expi) ],
+      λ all.
+        let before = inv.1.1 (λ j l. all j (omega (known.i.is))) in
+        let at = all known.loop-i.i (omega (known.i.is)) in
+        let same : known.element-tag.value ≡ known.element-expected.value = cc (sym tagi ∙ at ∙ expi) in
+        rw (known.differ.is, before, same, bit_xor_self) refl))
+
+pub impl-Polyval-verify-returns {𝓁} : impl-Polyval-verify-returns-goal {𝓁}
+impl-Polyval-verify-returns known =
+    let inv = known.loop-i.invariant in
+    let tagis = known.to_le_bytes-tag.ensures.value in
+    let lens : length known.to_le_bytes-tag.result ≡ length known.args.expected.now =
+      ap length tagis ∙ sym known.ranges.expected-length in
+    rw known.fields_of-self.is (elim known.if-differ-eq0.branch [
+      inl way ↦
+        (λ _. sym tagis ∙ list-ext _ _ lens (λ j lt. inv.1.0 way.if-differ-eq0.is j (omega (inv.0, known.loop-i-test.is, lens, known.ranges.expected-length))),
+         λ _. way.value-is)
+    | inr way ↦
+        (λ okv. absurd (cc (sym way.value-is ∙ okv)),
+         λ eq. absurd (way.if-differ-eq0.is (inv.1.1 (λ j lt. ap (λ l. get_elem? l j) (tagis ∙ eq)))))
+    ])

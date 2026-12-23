@@ -1,0 +1,20 @@
+-- Copyright 2026 The polyval-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.example.crate.needs use in_two-returns-goal
+from Rattle.polyval.specs use dot
+from Rattle.polyval.specs.Lemmas use absorb-append
+from std.Path use refl, sym
+
+pub ruleset default_tactic = (auto)
+
+-- Two calls of `update` are one call over both lists, by the law that hashing in pieces is hashing the whole.
+pub in_two-returns {𝓁} : in_two-returns-goal {𝓁}
+in_two-returns known =
+    let first = known.update.ensures.value in
+    let second = rw first at known.update-2.ensures.value in
+    rw (known.finalize.ensures.value, second, known.new-hash.ensures.value, absorb-append dot _ _ _ _) refl

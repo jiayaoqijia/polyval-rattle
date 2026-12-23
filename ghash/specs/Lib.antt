@@ -1,0 +1,23 @@
+-- Copyright 2026 The polyval-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- GHASH as the crate computes it: POLYVAL of blocks with their bytes reversed. A block read with its most significant
+-- byte first is the same number that POLYVAL reads from it reversed, so the sum of GHASH is the sum of POLYVAL.
+-- `Nist` is GHASH as SP 800-38D defines it.
+
+from Prim.Native.Nat use bit_xor, ℕ
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from Rattle.polyval.specs use dot
+from std.List use List, [], ◌∷◌
+
+pub mod Lemmas
+pub mod Nist
+
+-- One block: the sum becomes (sum + X) × K × x^-128, where K is H times x
+abbrev pub step : (K S : ℕ) → List ℕ → ℕ
+step K S X = dot (bit_xor S (of_big_endian X)) K
+
+-- The sum after the blocks, from S
+unfoldable pub absorb : (K S : ℕ) → List (List ℕ) → ℕ
+absorb K S [] = S
+absorb K S (X ∷ rest) = absorb K (step K S X) rest
